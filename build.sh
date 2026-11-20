@@ -1,0 +1,380 @@
+#!/bin/sh
+#
+# iso/build.sh - build the LumenBSD live image: one ISO file that starts from
+# a USB stick (written with a USB image writer in DD mode, a USB image writer or dd) or a DVD,
+# on UEFI and legacy BIOS PCs, into a live KDE Plasma desktop with the
+# graphical installer.
+#
+#   doas sh iso/build.sh
+#
+# Needs FreeBSD 15 (amd64) as root, the zfs kernel module, about 40 GB of free
+# disk space, 8 GB of memory and an internet connection. Result:
+# iso/out/lumenbsd-<version>-amd64.iso, with .sha256 and a package list.
+#
+# How the live media starts (docs/BUILDING.md has the details):
+#   1. FreeBSD's boot loader loads the kernel and a small ramdisk.
+#   2. The ramdisk's init.sh copies the compressed system (lumen/system.zfs,
+#      a ZFS stream) into a ZFS pool in memory and switches to it (reboot -r).
+#   3. The live system starts; lumen_live picks the graphics driver and
+#      starts KDE Plasma, or the installer on a basic framebuffer.
+#
+# Environment:
+#   WORK=DIR          work directory (default iso/work, about 30 GB)
+#   OUT=DIR           where the ISO goes (default iso/out)
+#   FREEBSD_RELEASE   overrides distro.conf, e.g. 15.2-RELEASE
+#   PKG_BRANCH        package branch (default LIVE_PKG_BRANCH in distro.conf)
+#   PKG_SITE          package server while building. Default
+#                     pkg+https://pkg.FreeBSD.org (mirrors picked by DNS SRV
+#                     records); use https://pkg.FreeBSD.org where those
+#                     lookups fail (e.g. behind an HTTP proxy)
+#   DIST_SITE         where base.txz and kernel.txz come from
+#                     (default https://download.freebsd.org/releases/amd64)
+#   PATCH_BASE=no     do not apply freebsd-update patches to the image
+#   ZSTD_LEVEL=N      compression of the system image (default 9; 19 is
+#                     smaller and much slower)
+#   EXTRA_CA=FILE     CA bundle for a TLS-intercepting proxy; used while
+#                     building only, never put on the ISO
+#   STEPS="..."       run only these steps, on the work directory of an
+#                     earlier run (for development): fetch root packages
+#                     configure trim image ramdisk iso
+set -eu
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+REPO_DIR=$(dirname "$HERE")
+. "$REPO_DIR/distro.conf"
+REL=${FREEBSD_RELEASE}
+BRANCH=${PKG_BRANCH:-$LIVE_PKG_BRANCH}
+PKG_SITE=${PKG_SITE:-pkg+https://pkg.FreeBSD.org}
+DIST_SITE=${DIST_SITE:-https://download.freebsd.org/releases/amd64}
+ZSTD_LEVEL=${ZSTD_LEVEL:-9}
+WORK=${WORK:-$HERE/work}
+OUT=${OUT:-$HERE/out}
+ROOT=$WORK/root          # the live system, a ZFS pool in a file
+CD=$WORK/cd              # what goes on the ISO
+BPOOL=lumenbuild
+ISO_NAME="$DISTRO_ID-$DISTRO_VERSION-amd64"
+ALL_STEPS="fetch root packages configure trim image ramdisk iso"
+STEPS=${STEPS:-$ALL_STEPS}
+
+log() { printf '\n==> %s\n' "$*"; }
+die() { printf 'build.sh: %s\n' "$*" >&2; exit 1; }
+want() { case " $STEPS " in *" $1 "*) return 0 ;; esac; return 1; }
+
+[ "$(uname -s)" = FreeBSD ] || die "this runs on FreeBSD 15 (the build needs FreeBSD's pkg, makefs, mkimg and ZFS)"
+[ "$(id -u)" -eq 0 ] || die "run it as root"
+for _t in makefs mkimg etdump pkg zpool zfs mdconfig kldxref; do
+	command -v "$_t" >/dev/null 2>&1 || die "$_t is missing"
+done
+kldload -n zfs
+mkdir -p "$WORK" "$OUT"
+
+# ------------------------------------------------------------- the pool ---
+
+MD=""
+pool_mounts_off() {
+	umount "$ROOT/var/cache/pkg" 2>/dev/null || true
+	umount "$ROOT/dev" 2>/dev/null || umount -f "$ROOT/dev" 2>/dev/null || true
+}
+pool_close() {
+	pool_mounts_off
+	zpool list "$BPOOL" >/dev/null 2>&1 && zpool export "$BPOOL"
+	for _m in $(mdconfig -l -v 2>/dev/null | awk -v f="$WORK/root.img" '$4 == f { print $1 }'); do
+		mdconfig -d -u "$_m"
+	done
+	return 0
+}
+trap 'pool_close' EXIT
+trap 'exit 130' INT TERM
+
+pool_open() {
+	zpool list "$BPOOL" >/dev/null 2>&1 && return 0
+	[ -f "$WORK/root.img" ] || die "no image from an earlier run in $WORK (run the root step)"
+	MD=$(mdconfig -a -t vnode -f "$WORK/root.img")
+	zpool import -R "$ROOT" -d "/dev/$MD" "$BPOOL" || die "could not import $BPOOL"
+}
+
+pool_new() {
+	pool_close
+	zpool list "$BPOOL" >/dev/null 2>&1 && die "a pool named $BPOOL is in use"
+	rm -f "$WORK/root.img"
+	truncate -s 30G "$WORK/root.img"
+	MD=$(mdconfig -a -t vnode -f "$WORK/root.img")
+	# altroot: mounted at $ROOT here, "/" inside the image
+	zpool create -f -R "$ROOT" -O mountpoint=/ -O compression="zstd-$ZSTD_LEVEL" \
+		-O atime=off "$BPOOL" "/dev/$MD"
+}
+
+# Package commands inside the image (its own ABI, repositories and scripts).
+in_root_pkg() {
+	_ca=""
+	if [ -n "${EXTRA_CA:-}" ]; then
+		cp "$EXTRA_CA" "$ROOT/tmp/build-ca.pem"
+		_ca="SSL_CA_CERT_FILE=/tmp/build-ca.pem CURL_CA_BUNDLE=/tmp/build-ca.pem"
+	fi
+	# shellcheck disable=SC2086
+	env ASSUME_ALWAYS_YES=yes IGNORE_OSVERSION=yes $_ca pkg -c "$ROOT" "$@"
+}
+
+pkg_repos() { # pkg_repos SITE   the image's repository configuration
+	_mt=none
+	case "$1" in pkg+*) _mt=srv ;; esac
+	mkdir -p "$ROOT/usr/local/etc/pkg/repos"
+	cat > "$ROOT/usr/local/etc/pkg/repos/FreeBSD.conf" <<CONF
+# Written by FreeBSD-setup. Overrides /etc/pkg/FreeBSD.conf.
+FreeBSD-ports: {
+  url: "$1/\${ABI}/$BRANCH",
+  mirror_type: "$_mt"
+}
+FreeBSD-ports-kmods: {
+  url: "$1/\${ABI}/kmods_${BRANCH}_\${VERSION_MINOR}",
+  mirror_type: "$_mt"
+}
+CONF
+}
+
+# ---------------------------------------------------------------- steps ---
+
+step_fetch() {
+	log "Downloading FreeBSD $REL (base system and kernel)"
+	_d=$WORK/dist/$REL
+	mkdir -p "$_d"
+	fetch -q -o "$_d/MANIFEST" "$DIST_SITE/$REL/MANIFEST" || die "could not download $DIST_SITE/$REL/MANIFEST"
+	for _s in base kernel; do
+		_want=$(awk -v f="$_s.txz" '$1 == f { print $2 }' "$_d/MANIFEST")
+		[ -n "$_want" ] || die "$_s.txz is not in the MANIFEST"
+		if [ -f "$_d/$_s.txz" ] && [ "$(sha256 -q "$_d/$_s.txz")" = "$_want" ]; then continue; fi
+		fetch -o "$_d/$_s.txz" "$DIST_SITE/$REL/$_s.txz" || die "download of $_s.txz failed"
+		[ "$(sha256 -q "$_d/$_s.txz")" = "$_want" ] || die "$_s.txz does not match its checksum"
+	done
+}
+
+step_root() {
+	log "Creating the image and unpacking FreeBSD $REL"
+	pool_new
+	for _s in base kernel; do
+		tar -xpf "$WORK/dist/$REL/$_s.txz" -C "$ROOT"
+	done
+	if [ "${PATCH_BASE:-yes}" != no ]; then
+		log "Applying FreeBSD security patches (freebsd-update)"
+		mkdir -p "$ROOT/var/db/freebsd-update"
+		_fu="freebsd-update -b $ROOT -d $ROOT/var/db/freebsd-update -f $ROOT/etc/freebsd-update.conf --not-running-from-cron --currently-running $REL"
+		# shellcheck disable=SC2086
+		if env PAGER=cat $_fu fetch; then
+			env PAGER=cat $_fu install || true
+		else
+			die "freebsd-update could not fetch patches (PATCH_BASE=no builds without them)"
+		fi
+		rm -rf "$ROOT/var/db/freebsd-update"/*
+	fi
+}
+
+step_packages() {
+	log "Installing the live system's packages ($BRANCH branch; the longest step)"
+	pool_open
+	pkg_repos "$PKG_SITE"
+	mkdir -p "$ROOT/dev" "$WORK/pkgcache" "$ROOT/var/cache/pkg"
+	mount -t devfs devfs "$ROOT/dev"
+	mount -t nullfs "$WORK/pkgcache" "$ROOT/var/cache/pkg"
+	cp /etc/resolv.conf "$ROOT/etc/resolv.conf" 2>/dev/null || true
+	_list=$(sed 's/#.*//' "$HERE/packages.txt" | xargs)
+	in_root_pkg update -f
+	# One DRM version for every graphics driver: the meta packages drm-kmod
+	# and nvidia-drm-kmod are updated separately and can point at different
+	# ones (e.g. 6.12 and 5.15), which cannot be installed together. Take
+	# the version drm-kmod picks, and NVIDIA's module built for it.
+	_drm=$(in_root_pkg rquery -U '%dn' drm-kmod | grep -E '^drm-[0-9]+-kmod$' | head -1)
+	[ -n "$_drm" ] || die "the drm-kmod package names no DRM driver version"
+	_dv=${_drm#drm-}; _dv=${_dv%-kmod}
+	_list=$(printf '%s\n' $_list | sed -e "s/^drm-kmod\$/$_drm/" -e "s/^nvidia-drm-kmod\$/nvidia-drm-$_dv-kmod/" | xargs)
+	log "graphics drivers: $_drm, nvidia-drm-$_dv-kmod"
+	# shellcheck disable=SC2086
+	in_root_pkg install -y $_list
+	in_root_pkg query '%n %v' | sort > "$WORK/packages.list"
+	pool_mounts_off
+	rm -f "$ROOT/tmp/build-ca.pem"
+}
+
+step_configure() {
+	log "Configuring the live system"
+	pool_open
+	_live=$HERE/live
+	_share=/usr/local/share/freebsd-setup
+
+	# This repository, as on an installed system (the installer runs from it).
+	rm -rf "${ROOT:?}$_share"
+	mkdir -p "$ROOT$_share" "$ROOT/usr/local/sbin"
+	(cd "$REPO_DIR" && tar -cf - --exclude ./.git --exclude ./iso/work --exclude ./iso/out \
+		--exclude ./tests/vm/work --exclude '__pycache__' .) | tar -xf - -C "$ROOT$_share"
+	ln -sf "$_share/setup.sh" "$ROOT/usr/local/sbin/freebsd-setup"
+
+	# Branding: boot menu, wallpaper, About page, os-release.
+	. "$REPO_DIR/lib/branding.sh"
+	BRANDING_NO_LOADER_CONF=yes branding_apply "$ROOT"
+
+	# The graphical installer and its helpers.
+	install -m 755 "$REPO_DIR/installer/lumen-installer" "$ROOT/usr/local/bin/lumen-installer"
+	install -m 755 "$REPO_DIR/installer/lumen-wifi" "$ROOT/usr/local/sbin/lumen-wifi"
+	install -m 644 "$REPO_DIR/installer/lumen-installer.desktop" \
+		"$ROOT/usr/local/share/applications/lumen-installer.desktop"
+
+	# The live session: hardware -> graphics driver -> desktop or installer.
+	install -m 755 "$_live/lumen_live" "$ROOT/usr/local/etc/rc.d/lumen_live"
+	install -m 755 "$_live/lumen-installer-session" "$ROOT/usr/local/libexec/lumen-installer-session"
+	mkdir -p "$ROOT/usr/local/share/xsessions" "$ROOT/usr/local/etc/sddm.conf.d" "$ROOT/usr/local/etc/xdg/autostart"
+	install -m 644 "$_live/lumen-installer.session.desktop" "$ROOT/usr/local/share/xsessions/lumen-installer.desktop"
+	install -m 644 "$_live/sddm-live.conf" "$ROOT/usr/local/etc/sddm.conf.d/10-lumen-live.conf"
+	install -m 644 "$_live/lumen-welcome.desktop" "$ROOT/usr/local/etc/xdg/autostart/lumen-welcome.desktop"
+	install -m 755 "$_live/rc.local" "$ROOT/etc/rc.local"
+	install -m 644 "$_live/rc.conf" "$ROOT/etc/rc.conf"
+	sed -i '' "s/@HOSTNAME@/$LIVE_HOSTNAME/" "$ROOT/etc/rc.conf"
+	install -m 600 "$_live/doas.conf" "$ROOT/usr/local/etc/doas.conf"
+	install -m 644 "$_live/motd" "$ROOT/etc/motd.template"
+	: > "$ROOT/etc/fstab"
+	printf 'kern.geom.label.disk_ident.enable="0"\nkern.geom.label.gptid.enable="0"\n' > "$ROOT/boot/loader.conf"
+	cp "$ROOT/usr/share/zoneinfo/UTC" "$ROOT/etc/localtime"
+
+	# The live user: no password, administrator (doas without password).
+	chroot "$ROOT" pw userdel "$LIVE_USER" -r 2>/dev/null || true
+	chroot "$ROOT" pw useradd "$LIVE_USER" -m -c "Live user" -G wheel,operator,video -s /bin/sh -w none
+	chroot "$ROOT" pw usermod root -w none
+	_home="$ROOT/home/$LIVE_USER"
+	(cd "$_live/home" && tar -cf - .) | tar -xf - -C "$_home"
+	mkdir -p "$_home/Desktop"
+	install -m 755 "$REPO_DIR/installer/lumen-installer.desktop" "$_home/Desktop/install-$DISTRO_ID.desktop"
+	chroot "$ROOT" chown -R "$LIVE_USER:$LIVE_USER" "/home/$LIVE_USER"
+
+	# The installer checks the base system it downloads against this list
+	# (from the media, so a tampered mirror cannot slip anything in).
+	mkdir -p "$ROOT/usr/freebsd-dist"
+	cp "$WORK/dist/$REL/MANIFEST" "$ROOT/usr/freebsd-dist/MANIFEST"
+
+	# What users of the live system get from pkg: the normal mirrors.
+	pkg_repos pkg+https://pkg.FreeBSD.org
+	rm -f "$ROOT/etc/resolv.conf"
+	echo "$DISTRO_NAME $DISTRO_VERSION live ($REL, $BRANCH packages, built $(date -u +%Y-%m-%d))" \
+		> "$ROOT/usr/local/share/$DISTRO_ID/live-build"
+}
+
+# Files nobody needs on a live system: compilers, headers, static libraries,
+# documentation. Installations download their own packages, so this only
+# makes the ISO smaller.
+step_trim() {
+	log "Trimming the image"
+	pool_open
+	_before=$(zfs get -Hp -o value used "$BPOOL")
+	(
+		cd "$ROOT"
+		rm -rf usr/share/doc usr/local/share/doc usr/share/examples usr/tests usr/lib/debug \
+			usr/include usr/lib/clang usr/local/share/gtk-doc var/cache/pkg/* var/db/freebsd-update/*
+		find usr/lib usr/lib32 -name '*.a' -type f -delete 2>/dev/null || true
+		for _f in cc c++ clang clang++ clang-cpp cpp ld ld.lld lld lldb lldb-server \
+			llvm-addr2line llvm-ar llvm-cov llvm-cxxfilt llvm-nm llvm-objcopy llvm-objdump \
+			llvm-profdata llvm-ranlib llvm-readelf llvm-readobj llvm-size llvm-strings \
+			llvm-strip llvm-symbolizer; do
+			rm -f "usr/bin/$_f"
+		done
+	)
+	# Compilers that came as dependencies: keep their shared libraries only.
+	for _p in llvm19 llvm20 llvm21 gcc13 gcc14 gcc15 binutils; do
+		in_root_pkg info -e "$_p" 2>/dev/null || continue
+		in_root_pkg info -ql "$_p" | grep -Ev '\.so(\.[0-9]+)*$' | while read -r _f; do
+			rm -f "$ROOT$_f"
+		done
+	done
+	# C/C++ headers (Python keeps its own: sysconfig can read pyconfig.h).
+	find "$ROOT/usr/local/include" -mindepth 1 -maxdepth 1 ! -name 'python*' -exec rm -rf {} + 2>/dev/null || true
+	_after=$(zfs get -Hp -o value used "$BPOOL")
+	log "image: $((_before / 1048576)) MB -> $((_after / 1048576)) MB (compressed)"
+}
+
+step_image() {
+	log "Writing the compressed system image"
+	pool_open
+	pool_mounts_off
+	mkdir -p "$CD/lumen"
+	zfs destroy "$BPOOL@live" 2>/dev/null || true
+	zfs snapshot "$BPOOL@live"
+	zfs send -p -c -e "$BPOOL@live" > "$CD/lumen/system.zfs"
+	_sz=$(stat -f %z "$CD/lumen/system.zfs")
+	[ "$_sz" -lt 4294967295 ] || die "the system image is $((_sz / 1048576)) MB: an ISO 9660 file must stay under 4 GB"
+	log "system image: $((_sz / 1048576)) MB"
+}
+
+step_ramdisk() {
+	log "Building the ramdisk"
+	pool_open
+	_rd=$WORK/ramdisk
+	rm -rf "$_rd"; mkdir -p "$_rd/dev" "$_rd/etc" "$_rd/cdrom" "$_rd/tmp"
+	tar -cf - -C "$ROOT" rescue | tar -xf - -C "$_rd"
+	sed "s/@LABEL@/$ISO_LABEL/" "$HERE/ramdisk/init.sh" > "$_rd/init.sh"
+	chmod 755 "$_rd/init.sh"
+	install -m 755 "$HERE/ramdisk/rc" "$_rd/etc/rc"
+	cp "$ROOT/etc/login.conf" "$_rd/etc/login.conf"
+	: > "$_rd/etc/fstab"
+	makefs -t ffs -B little -o version=2 -b 10% -f 10% "$WORK/ramdisk.ufs" "$_rd"
+	mkdir -p "$CD/lumen"
+	gzip -9 -c "$WORK/ramdisk.ufs" > "$CD/lumen/ramdisk.ufs.gz"
+}
+
+step_iso() {
+	log "Building the ISO"
+	pool_open
+	# The boot loader and its files; of the kernel only what starts the
+	# ramdisk (the live system brings its own copy of everything else).
+	rm -rf "${CD:?}/boot"
+	tar -cf - -C "$ROOT" --exclude ./boot/kernel --exclude ./boot/kernel.old --exclude ./boot/modules \
+		--exclude ./boot/firmware --exclude ./boot/efi --exclude ./boot/zfs --exclude ./boot/entropy \
+		--exclude ./boot/loader.conf --exclude ./boot/loader.conf.d ./boot | tar -xf - -C "$CD"
+	mkdir -p "$CD/boot/kernel"
+	cp "$ROOT/boot/kernel/kernel" "$ROOT/boot/kernel/zfs.ko" "$CD/boot/kernel/"
+	kldxref "$CD/boot/kernel"
+	install -m 444 "$HERE/boot/loader.conf" "$CD/boot/loader.conf"
+	install -m 444 "$HERE/boot/local.lua" "$CD/boot/lua/local.lua"
+	install -m 444 "$REPO_DIR/branding/loader/brand-lumen.lua" "$CD/boot/lua/brand-lumen.lua"
+	install -m 444 "$REPO_DIR/branding/loader/logo-lumen.lua" "$CD/boot/lua/logo-lumen.lua"
+	cp "$ROOT/COPYRIGHT" "$CD/COPYRIGHT" 2>/dev/null || true
+	printf '%s %s (%s) - %s\n' "$DISTRO_NAME" "$DISTRO_VERSION" "$REL" "$DISTRO_URL" > "$CD/README.TXT"
+
+	# UEFI: a small FAT image with the loader, as FreeBSD's own media have.
+	_esp=$WORK/esp
+	rm -rf "$_esp"; mkdir -p "$_esp/EFI/BOOT"
+	cp "$ROOT/boot/loader.efi" "$_esp/EFI/BOOT/BOOTX64.EFI"
+	rm -f "$WORK/efiboot.img"
+	makefs -t msdos -o fat_type=12 -o sectors_per_cluster=1 -o volume_label=EFISYS \
+		-s 4096k "$WORK/efiboot.img" "$_esp"
+
+	_iso=$OUT/$ISO_NAME.iso
+	rm -f "$_iso"
+	makefs -t cd9660 -o rockridge -o label="$ISO_LABEL" -o publisher="$DISTRO_NAME $DISTRO_URL" \
+		-o "bootimage=i386;$CD/boot/cdboot" -o no-emul-boot \
+		-o "bootimage=i386;$WORK/efiboot.img" -o no-emul-boot -o platformid=efi \
+		"$_iso" "$CD"
+
+	# USB sticks: a GPT in the ISO's first 32 KB (as FreeBSD's
+	# mkisoimages.sh does): BIOS boot code, and the EFI image as a partition.
+	_espparam=""
+	for _e in $(etdump --format shell "$_iso"); do
+		eval "$_e"
+		# shellcheck disable=SC2154
+		if [ "$et_platform" = efi ]; then
+			_espparam="-p efi::$((et_sectors * 512)):$((et_lba * 2048))"
+			break
+		fi
+	done
+	[ -n "$_espparam" ] || die "the EFI boot image is missing from the ISO"
+	_hy=$WORK/hybrid.img
+	# shellcheck disable=SC2086
+	mkimg -s gpt --capacity "$(stat -f %z "$_iso")" -b "$CD/boot/pmbr" \
+		-p "freebsd-boot:=$CD/boot/isoboot" $_espparam -o "$_hy"
+	dd if="$_hy" of="$_iso" bs=32k count=1 conv=notrunc 2>/dev/null
+	rm -f "$_hy"
+
+	(cd "$OUT" && sha256 "$ISO_NAME.iso" > "$ISO_NAME.iso.sha256")
+	cp "$WORK/packages.list" "$OUT/$ISO_NAME.packages.txt" 2>/dev/null || true
+	log "done: $_iso ($(( $(stat -f %z "$_iso") / 1048576 )) MB)"
+}
+
+for _s in $ALL_STEPS; do
+	want "$_s" && "step_$_s"
+done
+exit 0
