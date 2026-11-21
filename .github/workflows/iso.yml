@@ -2,7 +2,10 @@ name: ISO
 
 # Builds the LunaBSD live ISO in a FreeBSD virtual machine (KVM) and boots
 # it once in QEMU. Run by hand (Actions > ISO > Run workflow), or by pushing
-# a tag like v0.1: then the ISO is also published as a release.
+# a tag like v0.1: then the ISO is also published as a release. An ISO that
+# passed the boot tests gets a signed build attestation (Sigstore, no key to
+# keep): anyone can check it came from this workflow and commit with
+# `gh attestation verify ISO -R nimonht/LunaBSD`.
 on:
   workflow_dispatch:
   push:
@@ -10,6 +13,9 @@ on:
 
 permissions:
   contents: write
+  id-token: write          # the attestation's signing certificate
+  attestations: write
+  artifact-metadata: write
 
 jobs:
   iso:
@@ -58,6 +64,12 @@ jobs:
           WORK: tests/vm/sb-work-mok
         run: sh tests/vm/run-secureboot-test.sh iso/out/*.iso mok
 
+      # Only reached when every boot test above passed.
+      - name: Sign where the ISO came from (build attestation)
+        uses: actions/attest@v4
+        with:
+          subject-path: 'iso/out/*.iso'
+
       - name: Keep the result
         if: always()
         uses: actions/upload-artifact@v4
@@ -77,4 +89,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" iso/out/* --title "LunaBSD $GITHUB_REF_NAME" \
-            --notes "Write the ISO to a USB stick (a USB image writer in DD mode, a USB image writer or dd) and start the computer from it. Check the download: sha256sum -c *.sha256"
+            --notes "Write the ISO to a USB stick (a USB image writer in DD mode, a USB image writer or dd) and start the computer from it. Check the download: sha256sum -c *.sha256 (catches a broken download). To check that this ISO was built by the project's own workflow, with GitHub's command-line tool: gh attestation verify lunabsd-*.iso -R nimonht/LunaBSD"
