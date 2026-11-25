@@ -92,7 +92,7 @@ done
 log "Copying the repository into the VM"
 $SSH 'rm -rf /root/luna && mkdir -p /root/luna'
 (cd "$REPO_DIR" && tar -cf - --exclude ./.git --exclude ./iso/work --exclude ./iso/out --exclude ./iso/vm \
-	--exclude ./tests/vm/work --exclude './tests/vm/live-work*' --exclude './tests/vm/sb-work*' .) | $SSH 'tar -xf - -C /root/luna'
+	--exclude ./tests/vm/work --exclude './tests/vm/live-work*' --exclude './tests/vm/sb-work*' --exclude ./tests/stick-logs .) | $SSH 'tar -xf - -C /root/luna'
 if [ -n "${EXTRA_CA:-}" ]; then
 	$SSH 'cat > /root/build-ca.pem' < "$EXTRA_CA"
 fi

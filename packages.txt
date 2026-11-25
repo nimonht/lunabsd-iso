@@ -5,9 +5,17 @@
 
 pkg
 
-# KDE Plasma (Wayland), the smallest set that is a complete desktop
+# KDE Plasma (Wayland), the smallest set that is a complete desktop.
+# plasma-integration is not optional: without KDE's platform theme, Qt
+# falls back to its built-in KDE theme, and with Qt 6.11 that crashes KWin
+# while it starts (signal 11 in QKdeTheme::createKdeTheme, seen on a real
+# laptop and in QEMU). Every other way of installing Plasma (the
+# plasma6-plasma meta package) has it.
 plasma6-plasma-desktop
 plasma6-plasma-workspace
+plasma6-plasma-integration-qt6
+plasma6-kactivitymanagerd
+plasma6-polkit-kde-agent-1
 plasma6-kwin
 plasma6-systemsettings
 plasma6-powerdevil

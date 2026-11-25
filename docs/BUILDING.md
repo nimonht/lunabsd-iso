@@ -131,7 +131,15 @@ downloads, even `pkg install`), and the stick can be removed.
    *LunaBSD Installer* session:
    X11 on the firmware framebuffer (`scfb` on UEFI, `vesa` on BIOS), a light
    window manager and the installer full screen. The decision and its reason
-   are in `/var/run/luna-live/`; the installer shows the reason.
+   are in `/var/run/luna-live/`; the installer shows the reason. What the
+   graphics driver and the kernel said is in `/var/run/luna-live/driver.log`.
+   A report of the start ([`iso/live/luna-live-report`](../iso/live/luna-live-report):
+   the decision, `driver.log`, loaded modules, Plasma's messages, kernel
+   messages; hardware addresses and serial numbers removed) is saved on the
+   USB stick the system started from, folder `LUNALOGS` on its EFI partition:
+   at start, when Plasma fails, after Plasma has run for 90 seconds, and at
+   shutdown. One file per start, the newest 5 kept. Nothing is written
+   anywhere else, and nothing at all when the system started from a DVD.
 5. The boot menu's *Troubleshooting* submenu (key T) sets
    `luna.basic_graphics` (skip the graphics driver) or
    `luna.text_installer` (no graphics; `/etc/rc.local` runs `install.sh`
@@ -201,9 +209,15 @@ argument; `MEDIA=usb` attaches it as a USB stick instead of a DVD, which
 tests the hybrid GPT and its EFI partition), checks that the system was copied into memory, re-rooted, chose
 the installer session (QEMU has no KMS graphics) and started X and the
 installer, and saves a picture of the screen as
-`tests/vm/live-work/screen.png`. What it cannot test: the KDE Plasma live
-session and the graphics drivers, which need a real graphics card. Try those
-on real hardware, and run `tests/desktop-probe.sh` in the live session.
+`tests/vm/live-work/screen.png`. It also loads every graphics driver in the
+image (no graphics card is needed to see that a module links against the
+kernel), and with `MEDIA=usb` checks that a report of the start reached the
+stick. What it cannot test: the KDE Plasma live session and whether a
+graphics driver drives a real card. Try those on real hardware. Afterwards,
+from Linux, `sh tests/stick-logs.sh` copies the stick's reports to
+`tests/stick-logs/` and shows the newest (it mounts the EFI partition
+read-only). Inside a running live session, `tests/desktop-probe.sh` records
+more.
 
 To try an installation from the live system without a USB stick, start the
 ISO in a VM with a second, empty disk (`qemu-img create -f qcow2 disk.qcow2

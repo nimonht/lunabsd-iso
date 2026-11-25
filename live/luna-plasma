@@ -6,8 +6,9 @@
 # The command is the one in Plasma's own session file (wayland-sessions/
 # plasma.desktop, as FreeBSD packages it): a D-Bus session, a ConsoleKit2
 # session for this console, then Plasma. Its messages go to
-# /var/run/luna-live/plasma.log. If Plasma ends within a minute it did not
-# come up: the live system switches to the installer (luna_live fallback).
+# /var/run/luna-live/plasma.log. If Plasma ends within a minute, or does not
+# come up (a watchdog below), the live system switches to the installer
+# (luna_live fallback).
 #
 # It runs itself inside the ConsoleKit2 session (LUNA_PLASMA_SESSION set:
 # ck-launch-session takes every argument starting with "-" as its own
@@ -32,13 +33,47 @@ fi
 # KWin's own messages about the session and the graphics card (it says
 # little by default).
 export QT_LOGGING_RULES="${QT_LOGGING_RULES:-kwin_core.debug=true;kwin_wayland_drm.debug=true}"
+# Watchdog. Plasma is up once its shell (plasmashell) runs; the report on
+# the USB stick (luna-live-report) says so a minute later. It has failed
+# when KWin gave up (it says "broken": no graphics it can draw with), when
+# neither the shell nor KWin runs after 90 s, or when no shell runs after
+# 180 s (a first start on a slow machine can take long while KWin runs).
+# KWin does not always end after giving up (seen in QEMU: it hung, and
+# nothing else ended the session), so the session is ended here and the
+# installer takes over, as when Plasma stops by itself.
+_failed=/tmp/.luna-plasma-failed.$$
+rm -f "$_failed"
+_seen=$(wc -l < "$LOG")    # (only this start's messages count)
+_me=$(id -u)
+(
+	_t=0
+	while :; do
+		sleep 3; _t=$((_t + 3))
+		if pgrep -U "$_me" -x plasmashell > /dev/null; then
+			sleep 60
+			/usr/local/bin/doas timeout 90 /usr/local/libexec/luna-live-report plasma
+			exit 0
+		fi
+		tail -n +"$((_seen + 1))" "$LOG" | grep -q 'We are going to quit KWin now as it is broken' && break
+		[ "$_t" -ge 180 ] && break
+		[ "$_t" -ge 90 ] && ! pgrep -U "$_me" -f kwin_wayland > /dev/null && break
+	done
+	echo "== $(date): Plasma did not come up after $_t s: ending the session" >> "$LOG"
+	: > "$_failed"
+	pkill -U "$_me" -f startplasma-wayland
+	sleep 3
+	pkill -KILL -U "$_me" -f 'kwin_wayland|startplasma-wayland'
+) > /dev/null 2>&1 &
+_watchdog=$!
 _start=$(date +%s)
 LUNA_PLASMA_SESSION=1 /usr/local/lib/libexec/plasma-dbus-run-session-if-needed \
 	/usr/local/bin/ck-launch-session /usr/local/libexec/luna-plasma >> "$LOG" 2>&1
 _rc=$?
 _ran=$(($(date +%s) - _start))
+kill "$_watchdog" 2>/dev/null
 echo "== $(date): Plasma ended (exit $_rc) after $_ran s" >> "$LOG"
-if [ "$_ran" -lt 60 ]; then
+if [ "$_ran" -lt 60 ] || [ -f "$_failed" ]; then
+	rm -f "$_failed"
 	echo "KDE Plasma could not start; the installer starts instead (details: $LOG)"
 	/usr/local/bin/doas /usr/sbin/service luna_live fallback
 fi

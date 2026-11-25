@@ -5,11 +5,18 @@
 # memory -> reroot -> live session. A plain QEMU guest has no KMS graphics,
 # so the expected session is the installer alone on a basic framebuffer
 # (scfb on UEFI, vesa on BIOS); the test saves a picture of the screen.
+# It also loads every graphics driver in the image (that they link against
+# the kernel needs no graphics card), and with MEDIA=usb checks that the
+# live system saved a report of its start on the stick (LUNALOGS).
 #
 #   sh tests/vm/run-live-test.sh iso/out/lunabsd-0.1-amd64.iso [uefi|bios]
 #
 # MEDIA=usb attaches the ISO as a USB stick (the hybrid GPT and its EFI
 # partition, as when written with a USB image writer or dd) instead of a DVD.
+#
+# DRIVER=i915kms (UEFI) makes the live system try that graphics driver
+# (luna.test_driver): it loads and finds no card, as a driver that does not
+# attach on a real machine; the installer must say so.
 #
 # PLASMA=fallback (UEFI) makes the live system go the KDE Plasma way although
 # QEMU has no graphics driver (luna.test_plasma): the live user is logged in
@@ -45,15 +52,21 @@ printf 'reason=%s\\n' \"\$(cat /var/run/luna-live/reason)\"; mount -p | head -3;
 zpool list -H -o name,size,alloc lunalive; . /etc/os-release; echo \"\$PRETTY_NAME\"; \
 sleep 150; pgrep -lf 'Xorg|sddm|luna-installer|openbox' | cut -c1-90; \
 printf 'after=%s\\n' \"\$(cat /var/run/luna-live/session)\"; printf 'reason2=%s\\n' \"\$(cat /var/run/luna-live/reason)\"; \
-grep -E -v 'dbus-daemon|qt.qpa.wayland' /var/run/luna-live/plasma.log 2>/dev/null | sed 's/^/plasma: /' | head -150; grep '^ttyv0' /etc/ttys; \
+grep -E -v 'dbus-daemon|qt.qpa.wayland' /var/run/luna-live/plasma.log 2>/dev/null | sed 's/^/plasma: /' | head -150; grep '^== ' /var/run/luna-live/plasma.log 2>/dev/null | sed 's/^/plasma: /'; grep '^ttyv0' /etc/ttys; \
 ls /usr/local/etc/sddm.conf.d /usr/local/etc/X11/xorg.conf.d; \
 grep -h '(EE)' /var/log/Xorg.0.log 2>/dev/null | head -5; \
 glabel status -s | awk '\$1 ~ /^iso9660\// { print \"media=\" \$3 }'; \
 printf 'offered=%s\\n' \"\$(su -m luna -c 'doas /bin/sh /usr/local/share/freebsd-setup/install.sh --probe' | awk -F'\\t' '\$1 == \"disk\" { printf \"%s \", \$2 }')\"; \
+sed 's/^/driver: /' /var/run/luna-live/driver.log | head -n 120; \
+_m=\$(glabel status -s | awk '\$1 ~ /^iso9660\// { print \$3; exit }'); \
+_e=\$(gpart show -p \$_m 2>/dev/null | awk '\$4 == \"efi\" { print \$3; exit }'); \
+if [ -n \"\$_e\" ] && mount -t msdosfs -o ro /dev/\$_e /mnt; then ls /mnt/LUNALOGS | sed 's/^/stick-report: /'; \
+grep -c '^=====' /mnt/LUNALOGS/*.txt | sed 's/^/stick-sections: /'; umount /mnt; fi; \
+for m in i915kms amdgpu /boot/modules/radeonkms.ko nvidia-drm; do kldload -n \$m > /dev/null 2>&1; printf 'kmod %s=%s\\n' \$m \$?; done; \
 printf 'CHECKS-%s\\n' DONE"
-python3 - "$W/steps.json" "$FW" "$checks" "${PLASMA:-}" <<'PY'
+python3 - "$W/steps.json" "$FW" "$checks" "${PLASMA:-}" "${DRIVER:-}" <<'PY'
 import json, sys
-out, fw, checks, plasma = sys.argv[1:5]
+out, fw, checks, plasma, driver = sys.argv[1:6]
 steps = []
 if fw == "uefi":
     # the boot menu is on the serial line too (OVMF); send the kernel there
@@ -61,6 +74,8 @@ if fw == "uefi":
               [r"OK", 'set console="comconsole,efi"\r', 300]]
     if plasma == "fallback":
         steps += [[r"OK", "set luna.test_plasma=1\r", 60]]
+    if driver:
+        steps += [[r"OK", "set luna.test_driver=%s\r" % driver, 60]]
     steps += [[r"OK", "boot\r", 60]]
 steps += [[r"login:", "root\r", 5400],
           [r"#\s*$", checks + "\r", 300],
@@ -72,7 +87,9 @@ MEDIAARGS="-drive file=$ISO,media=cdrom,readonly=on -boot d"
 if [ "${MEDIA:-dvd}" = usb ]; then
 	# Writable, as a real stick: UEFI firmware writes the backup GPT that a
 	# hybrid ISO lacks, and finds no partitions on a read-only one.
-	qemu-img create -q -f qcow2 -b "$ISO" -F raw "$W/stick.qcow2"
+	# Larger than the ISO, as a real stick is: the hybrid GPT then does not
+	# end at the end of the disk.
+	qemu-img create -q -f qcow2 -b "$ISO" -F raw "$W/stick.qcow2" "${STICK_SIZE:-4G}"
 	MEDIAARGS="-device qemu-xhci -drive if=none,id=stick,file=$W/stick.qcow2,format=qcow2 -device usb-storage,drive=stick,bootindex=0"
 fi
 # An empty disk to install on: the installer must offer it, and not the stick.
@@ -113,11 +130,20 @@ check "rerooted into the system copied into memory" '^lunalive[[:space:]]+/[[:sp
 if [ "${PLASMA:-}" = fallback ]; then
 	check "the live user was logged in on the first console, Plasma tried" '^plasma: == .*starting KDE Plasma .* on /dev/ttyv0 as luna'
 	check "Plasma ran inside a ConsoleKit2 session" '^plasma: == ConsoleKit2 sessions'
-	check "Plasma itself started (startplasma-wayland)" '^plasma: startplasma-wayland: Shutting down'
+	check "Plasma itself started, and ended or was ended (startplasma-wayland)" '^plasma: (startplasma-wayland: Shutting down|== .*Plasma did not come up)'
+	# KWin's own messages: it got past Qt's start (without KDE's platform
+	# theme, plasma-integration, Qt 6.11 crashed it there: signal 11 before
+	# a single line)
+	check "KWin started and looked for a graphics card" '^plasma: kwin_core: '
 	check "Plasma's messages are kept" '^plasma: == .*Plasma ended'
 	check "Plasma failed (no graphics driver): the installer took over" '^after=installer'
 	check "the installer says why" '^reason2=KDE Plasma did not start'
 	check "the first console has its normal login back" '^ttyv0[[:space:]]+"/usr/libexec/getty Pc"'
+elif [ -n "${DRIVER:-}" ]; then
+	check "the driver $DRIVER was tried" "^driver: == .*kldload -n $DRIVER: exit 0"
+	check "it found no card (QEMU), and the live system waited for one" '^driver: == no display device after 30 s'
+	check "installer session chosen" '^session=installer'
+	check "the installer says the driver found no screen" "^reason=the graphics driver \\($DRIVER\\) loaded but found no screen"
 else
 	check "installer session chosen (no KMS in QEMU)" '^session=installer'
 fi
@@ -133,6 +159,25 @@ if [ -n "$media" ] && ! printf ' %s ' "$offered" | grep -q " $media "; then
 	echo "ok:   the live media ($media) is not offered for installing (offered: ${offered:-none})"
 else
 	echo "FAIL: the live media (${media:-not found}) is offered for installing: $offered"; fail=1
+fi
+# What the live system says about its graphics driver (luna_live), and
+# whether every graphics driver in the image loads (links against this
+# kernel: no graphics card is needed for that).
+check "the live system records its graphics driver attempt" '^driver: == (no graphics driver tried|.*kldload)'
+for m in i915kms amdgpu /boot/modules/radeonkms.ko nvidia-drm; do
+	check "the graphics driver $m loads" "^kmod $m=0"
+done
+# A USB stick gets a report of the start on its EFI partition (LUNALOGS);
+# a DVD cannot be written to and gets none.
+if [ "${MEDIA:-dvd}" = usb ]; then
+	check "a report of this start was saved on the stick" '^stick-report: lunabsd-[0-9]{8}-[0-9]{6}\.txt'
+	check "the installer's reason points to the report" '^reason2?=.*LUNALOGS'
+else
+	if printf '%s\n' "$log" | grep -a -q '^stick-report: '; then
+		echo "FAIL: a report was written although the media is a DVD"; fail=1
+	else
+		echo "ok:   no report written on a DVD"
+	fi
 fi
 echo "screen: $W/screen.png"
 exit "$fail"

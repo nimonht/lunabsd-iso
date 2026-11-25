@@ -250,7 +250,7 @@ step_configure() {
 	mkdir -p "$ROOT$_share" "$ROOT/usr/local/sbin"
 	(cd "$REPO_DIR" && tar -cf - --exclude ./.git --exclude ./iso/work --exclude ./iso/out \
 		--exclude ./iso/vm --exclude ./tests/vm/work --exclude './tests/vm/live-work*' \
-		--exclude './tests/vm/sb-work*' --exclude '__pycache__' .) | tar -xf - -C "$ROOT$_share"
+		--exclude './tests/vm/sb-work*' --exclude ./tests/stick-logs --exclude '__pycache__' .) | tar -xf - -C "$ROOT$_share"
 	ln -sf "$_share/setup.sh" "$ROOT/usr/local/sbin/freebsd-setup"
 	# Secure Boot: the installer puts shim on the new system's EFI partition.
 	rm -rf "${ROOT:?}$SB_SHARE"
@@ -274,6 +274,8 @@ step_configure() {
 	install -m 755 "$_live/luna_live" "$ROOT/usr/local/etc/rc.d/luna_live"
 	install -m 755 "$_live/luna-installer-session" "$ROOT/usr/local/libexec/luna-installer-session"
 	install -m 755 "$_live/luna-plasma" "$ROOT/usr/local/libexec/luna-plasma"
+	# A report of each start on the USB stick (LUNALOGS on its EFI partition).
+	install -m 755 "$_live/luna-live-report" "$ROOT/usr/local/libexec/luna-live-report"
 	# The first console logs the live user in when Plasma is to start
 	# (luna_live switches ttyv0 to this entry; ~/.profile then starts it).
 	if ! grep -q '^luna.live' "$ROOT/etc/gettytab"; then

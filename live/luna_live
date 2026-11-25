@@ -3,7 +3,7 @@
 # PROVIDE: luna_live
 # REQUIRE: FILESYSTEMS devmatch
 # BEFORE: netif dbus sddm LOGIN
-# KEYWORD: nojail
+# KEYWORD: nojail shutdown
 #
 # Written by FreeBSD-setup: the LunaBSD live session (live media only).
 # Reads the hardware the way the installer does (lib/hw.sh), then:
@@ -23,7 +23,10 @@
 #   - starts nothing graphical when the text-mode installer was picked
 #     (the boot menu's Troubleshooting submenu; /etc/rc.local runs it)
 # The decision and its reason are kept in /var/run/luna-live/ for the
-# installer, which explains them.
+# installer, which explains them; what the graphics driver and the kernel
+# said is in driver.log there. A report of the start (luna-live-report) is
+# saved on the USB stick the system started from (folder LUNALOGS on its
+# EFI partition): at start, when Plasma fails, and at shutdown.
 
 . /etc/rc.subr
 
@@ -31,7 +34,7 @@ name=luna_live
 desc="LunaBSD live session: graphics driver and session"
 rcvar=luna_live_enable
 start_cmd=luna_live_start
-stop_cmd=":"
+stop_cmd=luna_live_stop
 extra_commands="fallback"
 fallback_cmd=luna_live_fallback
 
@@ -55,21 +58,119 @@ EndSection
 XORG
 }
 
-luna_live_load() { # module -> loaded and a display appeared
-	kldload -n "$1" > /dev/null 2>&1 || return 1
+# luna_live_display -> true when a graphics driver has made a display device
+luna_live_display() {
+	for _c in /dev/dri/card*; do [ -e "$_c" ] && return 0; done
+	return 1
+}
+
+# luna_live_load module -> 0: loaded and a display appeared; 1: the module
+# could not be loaded; 2: it loaded but made no display (it found no card it
+# could drive). What happened goes to $STATE/driver.log.
+luna_live_load() {
+	local _out _rc _i
+	_out=$(kldload -n "$1" 2>&1); _rc=$?
+	{
+		echo "== $(date): kldload -n $1: exit $_rc"
+		[ -z "$_out" ] || printf '%s\n' "$_out"
+	} >> "$STATE/driver.log"
+	[ "$_rc" -eq 0 ] || return 1
 	_i=0
-	while [ ! -e /dev/dri/card0 ] && [ "$_i" -lt 15 ]; do sleep 1; _i=$((_i + 1)); done
-	[ -e /dev/dri/card0 ]
+	while ! luna_live_display && [ "$_i" -lt 30 ]; do sleep 1; _i=$((_i + 1)); done
+	if luna_live_display; then
+		echo "== display device after $_i s: $(echo /dev/dri/card*)" >> "$STATE/driver.log"
+		return 0
+	fi
+	echo "== no display device after $_i s" >> "$STATE/driver.log"
+	return 2
+}
+
+# What the graphics driver and the kernel said, for $STATE/driver.log (and
+# the report saved on the stick: /usr/local/libexec/luna-live-report).
+luna_live_driver_log() {
+	{
+		echo "== boot graphics card: vgapci$(sysctl -n hw.pci.default_vgapci_unit 2>/dev/null)"
+		echo "== kernel module path: $(sysctl -n kern.module_path 2>/dev/null)"
+		echo "== graphics cards and their drivers:"
+		devinfo 2>/dev/null | grep -E -A2 '^[[:space:]]*vgapci[0-9]'
+		sysctl hw.dri 2>/dev/null | head -n 20
+		echo "== display devices:"
+		ls -l /dev/dri 2>&1
+		echo "/dev/drm: $(ls /dev/drm 2>/dev/null | wc -l | tr -d ' ') nodes (one per possible DRM minor, made when drm.ko loads)"
+		echo "== loaded modules:"
+		kldstat
+		echo "== kernel messages about graphics:"
+		dmesg | grep -iE 'KLD|link_elf|undefined|drm|i915|amdgpu|radeon|nvidia|vgapci|firmware|efifb|vbefb|vt\(' | tail -n 120
+	} >> "$STATE/driver.log" 2>&1
+}
+
+# Intel Wi-Fi cards that both iwm and iwlwifi drive get iwlwifi, FreeBSD's
+# newer driver: rc.conf keeps devmatch from loading iwm, which FreeBSD
+# would otherwise prefer for them. Many of these cards take their channels
+# from the country they are in ("LAR"); iwm only uses the channels the
+# card's own memory marks valid, so it never scans channels 12-13 or the
+# 5 GHz radar (DFS) channels on them (a real laptop, an Intel Wi-Fi card, listed none of
+# its owner's networks). When iwlwifi has made no Wi-Fi device of such a
+# card after 15 s, iwm gets it. Other cards are not waited for.
+# The device IDs iwm drives (sys/dev/iwm/if_iwm.c, iwm_devices): 3160,
+# 3165, 3168, 7260, 7265, 8260, 8265, 9260 and 9560.
+LUNA_IWM_IDS="08b1 08b2 08b3 08b4 095a 095b 24f3 24f4 24fb 24fd 2526 3165 3166 31dc 9df0 a370"
+
+luna_live_wifi_up() { # an Intel Wi-Fi device exists
+	sysctl -n net.wlan.devices 2>/dev/null | tr ' ' '\n' | grep -qE '^(iwlwifi|iwm|iwn)[0-9]'
+}
+
+# luna_live_iwm_card -> the unit (iwlwifi0, or none3 without a driver) of
+# the first Intel Wi-Fi card that iwm could drive
+luna_live_iwm_card() {
+	pciconf -l 2>/dev/null | awk -v ids=" $LUNA_IWM_IDS " '
+	/class=0x0280/ && / vendor=0x8086/ && match($0, / device=0x[0-9a-f]+/) {
+		if (index(ids, " " substr($0, RSTART + 10, 4) " ")) { sub(/@.*/, "", $1); print $1; exit }
+	}'
+}
+
+luna_live_wifi_wait() { # seconds -> wait until an Intel Wi-Fi device exists
+	local _i
+	_i=0
+	while ! luna_live_wifi_up && [ "$_i" -lt "$1" ]; do sleep 1; _i=$((_i + 1)); done
+	luna_live_wifi_up
+}
+
+luna_live_wifi()
+{
+	local _card
+	_card=$(luna_live_iwm_card)
+	[ -n "$_card" ] || return 0
+	if luna_live_wifi_wait 15; then
+		echo "== $(date): Wi-Fi: $(sysctl -n net.wlan.devices)" >> "$STATE/wifi.log"
+		return 0
+	fi
+	echo "== $(date): Wi-Fi: iwlwifi made no Wi-Fi device of $_card in 15 s; trying iwm" >> "$STATE/wifi.log"
+	case "$_card" in iwlwifi*) devctl detach "$_card" >> "$STATE/wifi.log" 2>&1 ;; esac
+	kldload -n if_iwm >> "$STATE/wifi.log" 2>&1
+	luna_live_wifi_wait 10
+	echo "== Wi-Fi: $(sysctl -n net.wlan.devices) after iwm" >> "$STATE/wifi.log"
+}
+
+# The reason the installer gives, plus where the details are (when the
+# report reached the USB stick).
+luna_live_reason_note() {
+	[ -s "$STATE/report-saved" ] || return 0
+	[ -n "$(cat "$STATE/reason" 2>/dev/null)" ] || return 0
+	printf '%s. To report this problem, attach the file %s from the USB stick to a bug report at %s\n' \
+		"$(sed 's/\.$//' "$STATE/reason")" "$(cat "$STATE/report-saved")" "$DISTRO_BUG_URL" > "$STATE/reason.new" &&
+		mv "$STATE/reason.new" "$STATE/reason"
 }
 
 luna_live_start()
 {
-	local session reason driver _dev _n
+	local session reason driver _dev _n _rc _args
 	. "$FBS_LIB/hw.sh"
 	. "$FBS_LIB/live.sh"
 	. /usr/local/share/freebsd-setup/distro.conf
 	hw_detect
 	mkdir -p "$STATE"
+	: > "$STATE/driver.log"
 	live_plan "$(kenv -q luna.text_installer)" "$(kenv -q luna.basic_graphics)"
 	session=$LIVE_SESSION reason=$LIVE_REASON driver=$LIVE_DRIVER
 	# Tests: go the Plasma way without a graphics driver (it fails, and the
@@ -77,13 +178,26 @@ luna_live_start()
 	if [ -n "$(kenv -q luna.test_plasma)" ] && [ "$session" = installer ]; then
 		session=plasma driver=none
 	fi
+	# Tests: try this graphics driver whatever the hardware is. In QEMU it
+	# loads and finds no card it can drive: the path of a driver that does
+	# not attach on a real machine. tests/vm/run-live-test.sh DRIVER=...
+	_rc=$(kenv -q luna.test_driver)
+	if [ -n "$_rc" ]; then
+		session=plasma driver=$_rc
+	fi
 	if [ "$session" = plasma ] && [ "$driver" != none ]; then
 		echo "LunaBSD: starting the graphics driver ($driver)"
-		if ! luna_live_load "$driver"; then
-			session=installer
-			reason="the graphics driver ($driver) did not start a display"
-		fi
+		luna_live_load "$driver"; _rc=$?
+		case "$_rc" in
+		1)	session=installer
+			reason="the graphics driver ($driver) could not be loaded" ;;
+		2)	session=installer
+			reason="the graphics driver ($driver) loaded but found no screen it could drive" ;;
+		esac
+	else
+		echo "== no graphics driver tried: ${reason:-session $session}" >> "$STATE/driver.log"
 	fi
+	luna_live_driver_log
 	# NVIDIA's EGL/Vulkan registration (set aside by iso/build.sh: without
 	# NVIDIA's kernel module those libraries crash every program using EGL).
 	if [ "$session" = plasma ] && [ "$driver" = nvidia-drm ] && [ -d "$NVOFF" ]; then
@@ -93,11 +207,18 @@ luna_live_start()
 		done
 	fi
 
+	luna_live_wifi
 	# Wi-Fi cards found at start get an interface (wlan0, wlan1...) that the
-	# installer and the network applet can use.
+	# installer and the network applet can use, made with the country the
+	# access points around announce (lib/wifi.sh): FreeBSD would otherwise
+	# use the United States' channels everywhere.
+	. "$FBS_LIB/wifi.sh"
 	_n=0
 	for _dev in $(sysctl -n net.wlan.devices 2>/dev/null); do
+		_args=$(wifi_country_args "$(wifi_country_probe "$_dev")" || true)
+		echo "== Wi-Fi $_dev: ${_args:-no access point nearby announced a country (United States channels)}" >> "$STATE/wifi.log"
 		sysrc "wlans_$_dev=wlan$_n" "ifconfig_wlan$_n=WPA DHCP" > /dev/null
+		[ -z "$_args" ] || sysrc "create_args_wlan$_n=$_args" > /dev/null
 		_n=$((_n + 1))
 	done
 	[ -f /etc/wpa_supplicant.conf ] ||
@@ -134,6 +255,17 @@ CONF
 	printf '%s\n' "$reason" > "$STATE/reason"
 	echo "$driver" > "$STATE/driver"
 	echo "LunaBSD: live session: $session${reason:+ ($reason)}"
+	# A report on the USB stick (LUNALOGS), before the installer reads the
+	# reason.
+	timeout 90 /usr/local/libexec/luna-live-report start > /dev/null 2>&1 || true
+	luna_live_reason_note
+}
+
+# Shutdown: the report on the stick gets the session's last state.
+luna_live_stop()
+{
+	[ -d "$STATE" ] || return 0
+	timeout 90 /usr/local/libexec/luna-live-report shutdown > /dev/null 2>&1 || true
 }
 
 # Plasma did not come up (luna-plasma, as the live user, through doas): the
@@ -145,8 +277,11 @@ luna_live_fallback()
 	. /usr/local/share/freebsd-setup/distro.conf
 	[ "$(cat "$STATE/session" 2>/dev/null)" = plasma ] || return 0
 	echo installer > "$STATE/session"
-	printf '%s\n' "KDE Plasma did not start with the $(cat "$STATE/driver") graphics driver (its messages: $STATE/plasma.log)" > "$STATE/reason"
-	[ -e /dev/dri/card0 ] || luna_live_fb
+	printf '%s\n' "KDE Plasma did not start with the $(cat "$STATE/driver") graphics driver" > "$STATE/reason"
+	# (the start's report on the stick is the file the fallback's report
+	# updates, after the installer is up)
+	luna_live_reason_note
+	luna_live_display || luna_live_fb
 	echo 'sddm_enable="YES"' > /etc/rc.conf.d/sddm
 	cat > /usr/local/etc/sddm.conf.d/20-luna-autologin.conf <<CONF
 # Written by FreeBSD-setup: the live session starts without a login.
@@ -162,6 +297,7 @@ CONF
 	# no Xorg, no installer after the fallback). Then init takes the
 	# console's normal login back (it ends that session on the HUP).
 	daemon -f /usr/sbin/service sddm start
+	daemon -f /bin/sh -c 'sleep 5; timeout 90 /usr/local/libexec/luna-live-report fallback'
 	sleep 2
 	kill -HUP 1
 }

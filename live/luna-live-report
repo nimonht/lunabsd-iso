@@ -1,0 +1,128 @@
+#!/bin/sh
+#
+# Written by FreeBSD-setup: a report of this LunaBSD live start, saved on the
+# USB stick the live system started from (folder LUNALOGS on the stick's EFI
+# partition). The live system runs from memory and keeps nothing, so this is
+# how a start on real hardware can be read afterwards, from any computer
+# (the partition is FAT; tests/stick-logs.sh reads it on Linux).
+#
+#   luna-live-report EVENT      (as root; EVENT: start, plasma, fallback,
+#                                shutdown - written into the report)
+#
+# Run by luna_live (at start, when KDE Plasma fails, at shutdown) and by
+# luna-plasma (once Plasma has been up for a while). One file per start,
+# rewritten each time; the newest 5 are kept. It writes nowhere but the
+# stick it started from: on a DVD, or a stick it cannot write to, it does
+# nothing. Hardware addresses, serial numbers and network names are removed.
+set -u
+PATH=/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin
+# (C locale: sed stops at bytes that are not valid UTF-8, which logs have)
+LC_ALL=C
+export PATH LC_ALL
+STATE=/var/run/luna-live
+KEEP=5
+CAP=307200      # bytes per report
+. /usr/local/share/freebsd-setup/distro.conf
+
+# One at a time (luna-plasma's call can meet luna_live's).
+if [ -z "${LUNA_REPORT_LOCKED:-}" ]; then
+	LUNA_REPORT_LOCKED=1 exec lockf -k -t 60 "$STATE/report.lock" "$0" "$@"
+fi
+EVENT=${1:-manual}
+rm -f "$STATE/report-saved"
+
+# The stick: the disk with the ISO's volume label, and its EFI partition.
+media=$(glabel status -s 2>/dev/null | awk -v l="iso9660/$ISO_LABEL" '$1 == l { print $3; exit }')
+[ -n "$media" ] || exit 0
+part=$(gpart show -p "$media" 2>/dev/null | awk '$4 == "efi" { print $3; exit }')
+[ -n "$part" ] && [ -e "/dev/$part" ] || exit 0
+
+# Remove MAC addresses, Wi-Fi network names, serial numbers and UUIDs (the
+# rules of tests/desktop-probe.sh).
+redact() {
+	sed -E \
+		-e 's/([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}/xx:xx:xx:xx:xx:xx/g' \
+		-e 's/ssid .* channel/ssid <ssid> channel/' \
+		-e "s/(ssid[=:]? *)'[^']*'/\\1'<ssid>'/Ig" \
+		-e 's/(ssid[=:]? *)"[^"]*"/\1"<ssid>"/Ig' \
+		-e "s/(ssid[=:\" ]+)[^ ,\"'<]+/\\1<ssid>/Ig" \
+		-e 's/(psk|password|passwd|wep_key[0-9]?)([=:" ]+)[^ ,"]+/\1\2<secret>/Ig' \
+		-e 's/(serial[^=:]*[=:] *)[^ ]+/\1<serial>/Ig' \
+		-e 's/(serial number) +[^ ]+/\1 <serial>/Ig' \
+		-e 's/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/<uuid>/g'
+}
+sec() { # sec TITLE COMMAND...
+	_t=$1; shift
+	printf '\n===== %s\n' "$_t"
+	"$@" 2>&1
+}
+sec_sh() { sec "$1" sh -c "$2"; }
+
+# Wi-Fi: the driver (luna_live_wifi), the channels it offers, and what a
+# scan found, as frequencies and signal only (no network names).
+wifi_info() {
+	cat "$STATE/wifi.log" 2>/dev/null
+	echo "wlan devices: $(sysctl -n net.wlan.devices 2>/dev/null)"
+	for _w in $(ifconfig -l | tr ' ' '\n' | grep '^wlan'); do
+		echo "== $_w"
+		ifconfig "$_w" 2>&1 | grep -E 'status|channel|regdomain|country|media'
+		ifconfig "$_w" list regdomain 2>&1 | head -n 3
+		echo "-- channels:"
+		ifconfig "$_w" list chan 2>&1
+		echo "-- networks found (count, frequency MHz):"
+		wpa_cli -i "$_w" scan_results 2>/dev/null | awk -F'\t' 'NR > 1 { print $2 }' | sort -n | uniq -c
+	done
+}
+
+report() {
+	echo "$DISTRO_NAME live report - event: $EVENT - $(date)"
+	cat "/usr/local/share/$DISTRO_ID/live-build" 2>/dev/null
+	uname -a
+	sec_sh "session" "for f in session driver reason; do printf '%s: ' \$f; cat $STATE/\$f 2>/dev/null || echo; done"
+	sec_sh "machine" 'kenv -q smbios.system.maker; kenv -q smbios.system.product; kenv -q smbios.bios.version; sysctl hw.model hw.ncpu hw.physmem machdep.bootmethod kern.vm_guest'
+	sec "graphics driver (luna_live)" cat "$STATE/driver.log"
+	sec_sh "graphics and network cards" 'pciconf -lv | awk "/^[a-z]/ { show = (\$0 ~ /class=0x0[23]/) } show"'
+	sec "loaded kernel modules" kldstat
+	sec "Wi-Fi" wifi_info
+	sec_sh "devices" 'ls -l /dev/dri 2>&1; ls /dev/input 2>&1'
+	sec_sh "ConsoleKit2 sessions" 'timeout 10 ck-list-sessions 2>&1 | head -n 60'
+	sec_sh "KDE Plasma (first 150 and last 300 lines)" \
+		"[ -f $STATE/plasma.log ] || { echo '(KDE Plasma was not started)'; exit 0; }
+		head -n 150 $STATE/plasma.log
+		[ \$(wc -l < $STATE/plasma.log) -le 150 ] || { echo '[...]'; tail -n 300 $STATE/plasma.log; }"
+	sec_sh "Xorg errors and warnings" "grep -hE '\\((EE|WW)\\)' /var/log/Xorg.0.log | head -n 80"
+	sec_sh "SDDM" 'tail -n 80 /var/log/sddm.log'
+	sec_sh "system messages" 'tail -n 200 /var/log/messages'
+	sec_sh "kernel messages" 'dmesg | tail -c 120000'
+}
+
+# One file per start, named after the time the computer started. Named
+# once: setting the clock (ntpd, at start) moves kern.boottime.
+if [ -s "$STATE/report-name" ]; then
+	name=$(cat "$STATE/report-name")
+else
+	_bt=$(sysctl -n kern.boottime | sed -n 's/.*sec = \([0-9]*\),.*/\1/p')
+	name="$DISTRO_ID-$(date -r "${_bt:-0}" +%Y%m%d-%H%M%S).txt"
+	echo "$name" > "$STATE/report-name"
+fi
+# The report first; the stick is mounted only to copy it.
+report 2>&1 | redact | head -c "$CAP" > "$STATE/report.txt"
+
+mnt=$STATE/stick
+mkdir -p "$mnt"
+mount -t msdosfs -o noatime "/dev/$part" "$mnt" 2>/dev/null || exit 0
+trap 'cd /; umount "$mnt" 2>/dev/null' EXIT
+trap 'exit 1' HUP INT TERM
+mkdir -p "$mnt/LUNALOGS" 2>/dev/null || exit 0
+
+# Room: the newest reports stay, the oldest go first; at least 1 MB is
+# left free (the partition also carries the boot loader).
+for _f in "$mnt/LUNALOGS/$DISTRO_ID"-*.txt; do
+	[ -f "$_f" ] && [ "${_f##*/}" != "$name" ] && echo "${_f##*/}"
+done | sort -r | tail -n +"$KEEP" | while IFS= read -r _old; do rm -f "$mnt/LUNALOGS/$_old"; done
+_free=$(df -k "$mnt" | awk 'NR == 2 { print $4 }')
+_have=0; [ -f "$mnt/LUNALOGS/$name" ] && _have=$(($(stat -f %z "$mnt/LUNALOGS/$name") / 1024))
+[ $((${_free:-0} + _have)) -ge 1324 ] || exit 0
+cp "$STATE/report.txt" "$mnt/LUNALOGS/$name" || exit 0
+sync
+echo "LUNALOGS/$name" > "$STATE/report-saved"
