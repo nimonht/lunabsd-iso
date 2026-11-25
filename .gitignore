@@ -1,0 +1,9 @@
+# build and test work (build.sh, build-in-vm.sh, tests/vm)
+/work/
+/out/
+/vm/
+/tests/vm/live-work*/
+/tests/vm/live-work*.out
+/tests/vm/sb-work*/
+/tests/stick-logs/
+__pycache__/

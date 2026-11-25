@@ -1,0 +1,26 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: ShellCheck
+        run: |
+          shellcheck --version
+          shellcheck -s sh -S warning -e SC1090,SC1091,SC2034,SC2154,SC3043 \
+            build.sh build-in-vm.sh ramdisk/init.sh ramdisk/rc live/luna_live live/luna-installer-session \
+            live/rc.local live/luna-plasma live/luna-live-report tests/*.sh tests/vm/*.sh
+
+      - name: Live USB Intel Wi-Fi driver choice
+        run: sh tests/live-wifi-test.sh
+
+      - name: Python checks
+        run: |
+          pip install --quiet pyflakes
+          python3 -m pyflakes size.py tests/vm/mokmanager.py

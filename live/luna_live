@@ -198,7 +198,7 @@ luna_live_start()
 		echo "== no graphics driver tried: ${reason:-session $session}" >> "$STATE/driver.log"
 	fi
 	luna_live_driver_log
-	# NVIDIA's EGL/Vulkan registration (set aside by iso/build.sh: without
+	# NVIDIA's EGL/Vulkan registration (set aside by build.sh: without
 	# NVIDIA's kernel module those libraries crash every program using EGL).
 	if [ "$session" = plasma ] && [ "$driver" = nvidia-drm ] && [ -d "$NVOFF" ]; then
 		(cd "$NVOFF" && find . -type f) | while read -r _f; do

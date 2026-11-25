@@ -1,15 +1,15 @@
 #!/bin/sh
 #
-# iso/build.sh - build the LunaBSD live image: one ISO file that starts from
+# build.sh - build the LunaBSD live image: one ISO file that starts from
 # a USB stick (written with a USB image writer in DD mode, a USB image writer or dd) or a DVD,
 # on UEFI and legacy BIOS PCs, into a live KDE Plasma desktop with the
 # graphical installer.
 #
-#   doas sh iso/build.sh
+#   doas sh build.sh
 #
 # Needs FreeBSD 15 (amd64) as root, the zfs kernel module, about 40 GB of free
 # disk space, 8 GB of memory and an internet connection. Result:
-# iso/out/lunabsd-<version>-amd64.iso, with .sha256 and a package list.
+# out/lunabsd-<version>-amd64.iso, with .sha256 and a package list.
 #
 # How the live media starts (docs/BUILDING.md has the details):
 #   1. FreeBSD's boot loader loads the kernel and a small ramdisk.
@@ -18,9 +18,16 @@
 #   3. The live system starts; luna_live picks the graphics driver and
 #      starts KDE Plasma, or the installer on a basic framebuffer.
 #
+# The image carries the LunaBSD tree (/usr/local/share/freebsd-setup): the
+# core repository lunabsd-setup with its parts (installer, artwork, Caelestia
+# build), put together by lunabsd-setup's tools/compose.sh.
+#
 # Environment:
-#   WORK=DIR          work directory (default iso/work, about 30 GB)
-#   OUT=DIR           where the ISO goes (default iso/out)
+#   LUNABSD_TREE=DIR  a LunaBSD tree already composed; otherwise it is composed
+#                     from the lunabsd-setup checkout next to this repository
+#   LUNABSD_SETUP=DIR that checkout somewhere else
+#   WORK=DIR          work directory (default work/, about 30 GB)
+#   OUT=DIR           where the ISO goes (default out/)
 #   FREEBSD_RELEASE   overrides distro.conf, e.g. 15.2-RELEASE
 #   PKG_BRANCH        package branch (default LIVE_PKG_BRANCH in distro.conf)
 #   PKG_SITE          package server while building. Default
@@ -50,7 +57,18 @@
 set -eu
 
 HERE=$(cd "$(dirname "$0")" && pwd)
-REPO_DIR=$(dirname "$HERE")
+if [ -n "${LUNABSD_TREE:-}" ]; then
+	REPO_DIR=$LUNABSD_TREE
+else
+	_setup=${LUNABSD_SETUP:-$(dirname "$HERE")/lunabsd-setup}
+	[ -f "$_setup/tools/compose.sh" ] || {
+		echo "build.sh: no lunabsd-setup checkout at $_setup: clone it next to this repository, or set LUNABSD_SETUP or LUNABSD_TREE" >&2
+		exit 1
+	}
+	REPO_DIR=${WORK:-$HERE/work}/tree
+	rm -rf "$REPO_DIR"
+	sh "$_setup/tools/compose.sh" "$REPO_DIR"
+fi
 . "$REPO_DIR/distro.conf"
 . "$REPO_DIR/lib/secureboot.sh"
 REL=${FREEBSD_RELEASE}
@@ -248,9 +266,7 @@ step_configure() {
 	# This repository, as on an installed system (the installer runs from it).
 	rm -rf "${ROOT:?}$_share"
 	mkdir -p "$ROOT$_share" "$ROOT/usr/local/sbin"
-	(cd "$REPO_DIR" && tar -cf - --exclude ./.git --exclude ./iso/work --exclude ./iso/out \
-		--exclude ./iso/vm --exclude ./tests/vm/work --exclude './tests/vm/live-work*' \
-		--exclude './tests/vm/sb-work*' --exclude ./tests/stick-logs --exclude '__pycache__' .) | tar -xf - -C "$ROOT$_share"
+	(cd "$REPO_DIR" && tar -cf - --exclude ./.git --exclude '__pycache__' .) | tar -xf - -C "$ROOT$_share"
 	ln -sf "$_share/setup.sh" "$ROOT/usr/local/sbin/freebsd-setup"
 	# Secure Boot: the installer puts shim on the new system's EFI partition.
 	rm -rf "${ROOT:?}$SB_SHARE"
@@ -273,13 +289,15 @@ step_configure() {
 	# The live session: hardware -> graphics driver -> desktop or installer.
 	install -m 755 "$_live/luna_live" "$ROOT/usr/local/etc/rc.d/luna_live"
 	install -m 755 "$_live/luna-installer-session" "$ROOT/usr/local/libexec/luna-installer-session"
+	mkdir -p "$ROOT/usr/local/share/luna-live"
+	install -m 644 "$_live/openbox-rc.xml" "$ROOT/usr/local/share/luna-live/openbox-rc.xml"
 	install -m 755 "$_live/luna-plasma" "$ROOT/usr/local/libexec/luna-plasma"
 	# A report of each start on the USB stick (LUNALOGS on its EFI partition).
 	install -m 755 "$_live/luna-live-report" "$ROOT/usr/local/libexec/luna-live-report"
 	# The first console logs the live user in when Plasma is to start
 	# (luna_live switches ttyv0 to this entry; ~/.profile then starts it).
 	if ! grep -q '^luna.live' "$ROOT/etc/gettytab"; then
-		printf '\n# LunaBSD live: the live user on the first console (iso/live/luna_live).\nluna.live:\\\n\t:al=%s:tc=Pc:\n' \
+		printf '\n# LunaBSD live: the live user on the first console (live/luna_live).\nluna.live:\\\n\t:al=%s:tc=Pc:\n' \
 			"$LIVE_USER" >> "$ROOT/etc/gettytab"
 	fi
 	mkdir -p "$ROOT/usr/local/share/xsessions" "$ROOT/usr/local/etc/sddm.conf.d" "$ROOT/usr/local/etc/xdg/autostart"
@@ -310,7 +328,7 @@ step_configure() {
 	# program, and crash without NVIDIA's kernel module: X died in GLX
 	# initialisation (libnvidia-egl-gbm) on a machine without NVIDIA.
 	# Installations only get them on NVIDIA machines; the live system puts
-	# them back at start when the NVIDIA driver runs (iso/live/luna_live).
+	# them back at start when the NVIDIA driver runs (live/luna_live).
 	_off=$ROOT/usr/local/share/luna-live/nvidia-off
 	for _f in share/glvnd/egl_vendor.d/10_nvidia.json share/vulkan/icd.d/nvidia_icd.json \
 		share/vulkan/implicit_layer.d/nvidia_layers.json; do
@@ -330,7 +348,7 @@ step_configure() {
 	cat >> "$_home/.profile" <<'PROFILE'
 
 # Written by FreeBSD-setup: on the LunaBSD live system the first console
-# starts KDE Plasma when luna_live chose it (iso/live/luna_live).
+# starts KDE Plasma when luna_live chose it (live/luna_live).
 if [ "$(tty)" = /dev/ttyv0 ] && [ "$(cat /var/run/luna-live/session 2>/dev/null)" = plasma ]; then
 	exec /usr/local/libexec/luna-plasma
 fi

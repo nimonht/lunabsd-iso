@@ -37,20 +37,9 @@ media=$(glabel status -s 2>/dev/null | awk -v l="iso9660/$ISO_LABEL" '$1 == l { 
 part=$(gpart show -p "$media" 2>/dev/null | awk '$4 == "efi" { print $3; exit }')
 [ -n "$part" ] && [ -e "/dev/$part" ] || exit 0
 
-# Remove MAC addresses, Wi-Fi network names, serial numbers and UUIDs (the
-# rules of tests/desktop-probe.sh).
-redact() {
-	sed -E \
-		-e 's/([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}/xx:xx:xx:xx:xx:xx/g' \
-		-e 's/ssid .* channel/ssid <ssid> channel/' \
-		-e "s/(ssid[=:]? *)'[^']*'/\\1'<ssid>'/Ig" \
-		-e 's/(ssid[=:]? *)"[^"]*"/\1"<ssid>"/Ig' \
-		-e "s/(ssid[=:\" ]+)[^ ,\"'<]+/\\1<ssid>/Ig" \
-		-e 's/(psk|password|passwd|wep_key[0-9]?)([=:" ]+)[^ ,"]+/\1\2<secret>/Ig' \
-		-e 's/(serial[^=:]*[=:] *)[^ ]+/\1<serial>/Ig' \
-		-e 's/(serial number) +[^ ]+/\1 <serial>/Ig' \
-		-e 's/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/<uuid>/g'
-}
+# Remove MAC addresses, Wi-Fi network names, serial numbers and UUIDs
+# (lunabsd-setup's lib/redact.sh, in the tree the live system carries).
+. /usr/local/share/freebsd-setup/lib/redact.sh
 sec() { # sec TITLE COMMAND...
 	_t=$1; shift
 	printf '\n===== %s\n' "$_t"

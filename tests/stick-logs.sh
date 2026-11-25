@@ -2,7 +2,7 @@
 #
 # tests/stick-logs.sh - read the reports a LunaBSD live USB stick saved about
 # its starts (folder LUNALOGS on the stick's EFI partition, written by
-# iso/live/luna-live-report): copies them to tests/stick-logs/ and shows the
+# live/luna-live-report): copies them to tests/stick-logs/ and shows the
 # newest. Linux (lsblk, mount); run as root, or it asks sudo for the mount.
 #
 #   sh tests/stick-logs.sh [DISK]      DISK: /dev/sdX (found by its label
@@ -11,7 +11,8 @@
 # Nothing on the stick is changed: the partition is mounted read-only.
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
-. "$HERE/../distro.conf"
+# distro.conf of lunabsd-setup (a checkout next to this repository)
+. "${LUNABSD_SETUP:-$(dirname "$(dirname "$HERE")")/lunabsd-setup}/distro.conf"
 OUT=$HERE/stick-logs
 die() { printf 'stick-logs.sh: %s\n' "$*" >&2; exit 1; }
 SUDO=""; [ "$(id -u)" -eq 0 ] || SUDO=sudo

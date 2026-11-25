@@ -30,6 +30,10 @@ set -eu
 ISO=$(realpath "${1:?usage: run-secureboot-test.sh ISO setup|mok}")
 SCEN=${2:?usage: run-secureboot-test.sh ISO setup|mok}
 HERE=$(cd "$(dirname "$0")" && pwd)
+# drive.py (typing on the serial console) is lunabsd-setup's, a checkout next
+# to this repository
+DRIVE_PY=${LUNABSD_SETUP:-$(dirname "$(dirname "$(dirname "$HERE")")")/lunabsd-setup}/tests/vm/drive.py
+[ -f "$DRIVE_PY" ] || { echo "$0: $DRIVE_PY is missing (clone lunabsd-setup next to this repository, or set LUNABSD_SETUP)" >&2; exit 1; }
 W="${WORK:-$HERE/sb-work}"
 OVMF_CODE=${OVMF_CODE:-/usr/share/OVMF/OVMF_CODE_4M.secboot.fd}
 OVMF_VARS=${OVMF_VARS:-/usr/share/OVMF/OVMF_VARS_4M.fd}
@@ -70,7 +74,7 @@ steps() {
 	_f=$W/$1; shift
 	python3 -c 'import json, sys; a = sys.argv[2:]; json.dump([[a[i], a[i+1], int(a[i+2])] for i in range(0, len(a), 3)], open(sys.argv[1], "w"))' "$_f" "$@"
 }
-drive() { python3 "$HERE/drive.py" "$W/ser.sock" "$W/$1" "$W/$2" --stop; }
+drive() { python3 "$DRIVE_PY" "$W/ser.sock" "$W/$1" "$W/$2" --stop; }
 
 LIB='REPO_DIR=/usr/local/share/freebsd-setup; . $REPO_DIR/distro.conf; . $REPO_DIR/lib/secureboot.sh'
 # boot_and_run FILE COMMANDS AFTER   from the boot menu to a root shell, run

@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""iso/size.py - how big the live image will be, before building it.
+"""size.py - how big the live image will be, before building it.
 
-    python3 iso/size.py [--branch latest|quarterly] [--top N]
+    python3 size.py [--branch latest|quarterly] [--top N]
 
 Downloads FreeBSD's package catalogue (packagesite, about 10 MB), resolves
-iso/packages.txt with all dependencies (the DRM meta packages pinned as
-iso/build.sh does) and prints the download and installed sizes and the
+packages.txt with all dependencies (the DRM meta packages pinned as
+build.sh does) and prints the download and installed sizes and the
 largest packages, and an estimate of the ISO's size.
 
 GitHub releases take files up to 2 GiB (2048 MiB). The ISO comes out
 larger than the package download: FreeBSD's base system and kernel, and ZFS
 compressing in 128 KB blocks where a package compresses whole files, less
-what iso/build.sh's trim step removes. November 2026, "latest": about
+what build.sh's trim step removes. November 2026, "latest": about
 1560 MiB of packages gave a 1893 MiB ISO (2107 MiB before the trim step
 removed the compilers' unused libraries and the old kernel).
 

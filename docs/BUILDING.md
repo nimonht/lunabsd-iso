@@ -5,26 +5,33 @@ and test it. Users do not need any of this: they download the ISO.
 
 ## Build the ISO
 
+The image carries the LunaBSD tree: [lunabsd-setup](https://github.com/nimonht/lunabsd-setup)
+with the parts its `components.conf` names (the installer, the artwork, the
+Caelestia build), put together by its `tools/compose.sh`. Clone lunabsd-setup
+next to this repository; parts cloned next to it too are used as they are
+(to build with your changes), the others come from GitHub.
+
 ### On FreeBSD 15
 
 ```sh
-git clone https://github.com/nimonht/LunaBSD && cd LunaBSD
-doas sh iso/build.sh
+git clone https://github.com/nimonht/lunabsd-setup
+git clone https://github.com/nimonht/lunabsd-iso && cd lunabsd-iso
+doas sh build.sh
 ```
 
 Needs root, the `zfs` kernel module, about 40 GB free, 8 GB of memory and an
-internet connection. The result is in `iso/out/`: the ISO, its `.sha256`, and
+internet connection. The result is in `out/`: the ISO, its `.sha256`, and
 the list of packages on it. A run takes 20 to 60 minutes on real hardware,
 mostly downloading. Settings (all optional) are listed at the top of
-[`iso/build.sh`](../iso/build.sh): `FREEBSD_RELEASE`, `PKG_BRANCH`,
+[`build.sh`](../build.sh): `FREEBSD_RELEASE`, `PKG_BRANCH`,
 `PKG_SITE`, `PATCH_BASE=no`, `ZSTD_LEVEL`, `EXTRA_CA` for a proxy that
 intercepts TLS, and `STEPS` to repeat single steps while developing:
 
 ```sh
-doas env STEPS="configure trim image ramdisk iso" sh iso/build.sh   # after editing iso/live/
+doas env STEPS="configure trim image ramdisk iso" sh build.sh   # after editing live/
 ```
 
-The ISO starts with UEFI Secure Boot on ([SECUREBOOT.md](SECUREBOOT.md);
+The ISO starts with UEFI Secure Boot on ([SECUREBOOT.md](https://github.com/nimonht/lunabsd-setup/blob/main/docs/SECUREBOOT.md);
 `SECURE_BOOT=no` builds one with FreeBSD's loader alone): the fetch step downloads Linux's
 Microsoft-signed shim (checked by SHA-256), the iso step puts it on the EFI
 image as `BOOTX64.EFI`, with FreeBSD's loader (with an `.sbat` section)
@@ -40,15 +47,15 @@ it starts whatever it signs), pass `SB_KEY` and `SB_CERT` (PEM files;
 ### On Linux (or in CI)
 
 ```sh
-sh iso/build-in-vm.sh
+sh build-in-vm.sh
 ```
 
 This downloads FreeBSD's official cloud image of the release in
 `distro.conf`, starts it in QEMU (with KVM when `/dev/kvm` is usable),
-copies the repository in, runs `iso/build.sh` there and copies `iso/out/`
+copies the repository in, runs `build.sh` there and copies `out/`
 back. It needs `qemu-system-x86_64`, `qemu-img`, `xz`, `curl`, `ssh` and
 `genisoimage` (or `xorriso`). Without KVM it works but takes hours. The VM
-stays in `iso/vm/` and is reused by the next run.
+stays in `vm/` and is reused by the next run.
 
 GitHub Actions does the same: the *ISO* workflow
 ([`.github/workflows/iso.yml`](../.github/workflows/iso.yml)) runs on demand
@@ -56,7 +63,7 @@ GitHub Actions does the same: the *ISO* workflow
 the ISO as a download. Pushing a tag such as `v0.1` also publishes it as a
 release. GitHub limits a release file to 2 GiB (2048 MiB); the ISO is
 about 1.85 GiB (1893 MiB in November 2026, NVIDIA's driver included).
-`python3 iso/size.py` estimates it from the package catalogue; check it
+`python3 size.py` estimates it from the package catalogue; check it
 when adding packages. A build whose log says `no consistent NVIDIA driver`
 has no NVIDIA driver (about 250 MiB smaller, often a failed download): build
 it again rather than publish it.
@@ -73,13 +80,13 @@ gh attestation verify lunabsd-0.1-amd64.iso -R nimonht/LunaBSD
 The `.sha256` file next to the ISO only shows that a download is not broken
 (whoever can replace the ISO can replace it too); the attestation shows who
 built it. The Secure Boot signature on the loader is a third, separate thing
-([SECUREBOOT.md](SECUREBOOT.md)). The attestation step has not run yet: it
+([SECUREBOOT.md](https://github.com/nimonht/lunabsd-setup/blob/main/docs/SECUREBOOT.md)). The attestation step has not run yet: it
 is set up, and the first run of the workflow on `main` will show whether it
 works.
 
 ### New FreeBSD release
 
-Change `FREEBSD_RELEASE` in [`distro.conf`](../distro.conf) (e.g.
+Change `FREEBSD_RELEASE` in [`distro.conf`](https://github.com/nimonht/lunabsd-setup/blob/main/distro.conf) (e.g.
 `15.2-RELEASE` in December 2026) and build. Kernel modules (graphics, Wi-Fi)
 come from the `FreeBSD-ports-kmods` repository for that minor release; right
 after a release it can take a few days until all of them are built.
@@ -88,8 +95,8 @@ after a release it can take a few days until all of them are built.
 
 | Path on the ISO | What it is |
 |---|---|
-| `boot/` | FreeBSD's boot loader (BIOS and UEFI), the kernel and `zfs.ko`, the LunaBSD boot menu ([`iso/boot/`](../iso/boot), [`branding/loader/`](../branding/loader)) |
-| `luna/ramdisk.ufs.gz` | a small ramdisk: FreeBSD's `/rescue` tools and [`iso/ramdisk/init.sh`](../iso/ramdisk/init.sh) |
+| `boot/` | FreeBSD's boot loader (BIOS and UEFI), the kernel and `zfs.ko`, the LunaBSD boot menu ([`boot/`](../boot), [`branding/loader/`](https://github.com/nimonht/lunabsd-branding/tree/main/loader)) |
+| `luna/ramdisk.ufs.gz` | a small ramdisk: FreeBSD's `/rescue` tools and [`ramdisk/init.sh`](../ramdisk/init.sh) |
 | `luna/system.zfs` | the whole live system as a compressed ZFS stream (`zfs send`) |
 
 The ISO is a hybrid image: written to a USB stick it is a GPT disk with a
@@ -99,7 +106,7 @@ attached as a CD it boots through El Torito, BIOS and UEFI.
 ### How the live system starts
 
 1. FreeBSD's loader shows the LunaBSD menu and loads the kernel, `zfs.ko`
-   and the ramdisk as the root file system (`iso/boot/loader.conf`).
+   and the ramdisk as the root file system (`boot/loader.conf`).
 2. `init(8)` runs the ramdisk's `init.sh` (`init_script`): it finds the
    media by its label (`/dev/iso9660/LUNABSD`), checks that there is enough
    memory, creates a swap-backed memory disk with a ZFS pool `lunalive`,
@@ -115,13 +122,13 @@ The cost is memory: about the size of `system.zfs`, which is why the live
 system needs 4 GB. The gain: the live system is writable (settings,
 downloads, even `pkg install`), and the stick can be removed.
 
-4. On the live system, [`iso/live/luna_live`](../iso/live/luna_live) runs
+4. On the live system, [`live/luna_live`](../live/luna_live) runs
    early: it reads the hardware with `lib/hw.sh` (the installer's own
    detection), loads the graphics driver (`i915kms`, `amdgpu`/`radeonkms`,
    or NVIDIA's `nvidia-drm` for the current driver branch), and waits for a
    display. With a display, the live user is logged in on the first
    console and `~/.profile` starts KDE Plasma (Wayland) there
-   ([`iso/live/luna-plasma`](../iso/live/luna-plasma)). Not through SDDM:
+   ([`live/luna-plasma`](../live/luna-plasma)). Not through SDDM:
    KWin gets the graphics card from ConsoleKit2 (FreeBSD has no logind),
    which gives devices only to the session of the console on screen, and a
    session SDDM starts has none, so Plasma stopped at once on a real laptop.
@@ -133,7 +140,7 @@ downloads, even `pkg install`), and the stick can be removed.
    window manager and the installer full screen. The decision and its reason
    are in `/var/run/luna-live/`; the installer shows the reason. What the
    graphics driver and the kernel said is in `/var/run/luna-live/driver.log`.
-   A report of the start ([`iso/live/luna-live-report`](../iso/live/luna-live-report):
+   A report of the start ([`live/luna-live-report`](../live/luna-live-report):
    the decision, `driver.log`, loaded modules, Plasma's messages, kernel
    messages; hardware addresses and serial numbers removed) is saved on the
    USB stick the system started from, folder `LUNALOGS` on its EFI partition:
@@ -150,14 +157,14 @@ one; `root` has no password either, as on FreeBSD's own install media.
 
 ### What the build does
 
-[`iso/build.sh`](../iso/build.sh), step by step (`STEPS` names):
+[`build.sh`](../build.sh), step by step (`STEPS` names):
 
 | Step | What |
 |---|---|
 | `fetch` | `base.txz`, `kernel.txz` and `MANIFEST` of the release, checked against the MANIFEST |
-| `root` | a ZFS pool in a file (`iso/work/root.img`, compression zstd), the base system unpacked into it, `freebsd-update` patches |
-| `packages` | the packages in [`iso/packages.txt`](../iso/packages.txt), installed with `pkg -c` (the image's own ABI, repositories and install scripts). `drm-kmod` and `nvidia-drm-kmod` are pinned to one DRM version first |
-| `configure` | this repository as `/usr/local/share/freebsd-setup` (as on installed systems), branding (`lib/branding.sh`), the installer, the live session files from [`iso/live/`](../iso/live), the live user, the release's `MANIFEST` (the installer checks the base system it downloads against it) |
+| `root` | a ZFS pool in a file (`work/root.img`, compression zstd), the base system unpacked into it, `freebsd-update` patches |
+| `packages` | the packages in [`packages.txt`](../packages.txt), installed with `pkg -c` (the image's own ABI, repositories and install scripts). `drm-kmod` and `nvidia-drm-kmod` are pinned to one DRM version first |
+| `configure` | the LunaBSD tree as `/usr/local/share/freebsd-setup` (as on installed systems), branding (`lib/branding.sh`), the installer, the live session files from [`live/`](../live), the live user, the release's `MANIFEST` (the installer checks the base system it downloads against it) |
 | `trim` | compilers (only the shared libraries something links to stay), headers, static libraries, documentation, manual pages, Python test suites and freebsd-update's `kernel.old` removed: nobody compiles on a live system, and installations download their own packages |
 | `image` | every block recompressed once at zstd-19 (`ZSTD_LEVEL`) in a second pool, then `zfs send -c` into `luna/system.zfs`. Packages are installed with fast zstd, so only this step is slow |
 | `ramdisk` | the ramdisk with `/rescue` |
@@ -166,7 +173,7 @@ one; `root` has no password either, as on FreeBSD's own install media.
 ### Installation from the live system
 
 The graphical installer collects the answers and runs the same
-[`install.sh`](../install.sh) as the text installer, unattended
+[`install.sh`](https://github.com/nimonht/lunabsd-setup/blob/main/install.sh) as the text installer, unattended
 (`--config answers --yes`): partitions, ZFS, optional GELI, the base system
 downloaded from download.freebsd.org (checked against the `MANIFEST` on the
 ISO), boot entries, then `setup.sh` in the new system for drivers, desktop
@@ -179,12 +186,12 @@ why not, the boot managers found, and the hardware report.
 
 | To change | Edit |
 |---|---|
-| Name, version, FreeBSD release, package branch | [`distro.conf`](../distro.conf) |
-| Logo, wallpaper, boot menu art | [`branding/`](../branding) (keep the file names, or change `lib/branding.sh`) |
-| Packages on the live system | [`iso/packages.txt`](../iso/packages.txt), then check the size: `python3 iso/size.py` |
-| Live session behaviour | [`iso/live/`](../iso/live) |
-| Boot menu entries | [`iso/boot/local.lua`](../iso/boot/local.lua) |
-| Installer pages | [`installer/qml/`](../installer/qml); logic in [`installer/luna_installer/`](../installer/luna_installer) |
+| Name, version, FreeBSD release, package branch | [`distro.conf`](https://github.com/nimonht/lunabsd-setup/blob/main/distro.conf) |
+| Logo, wallpaper, boot menu art | [`branding/`](https://github.com/nimonht/lunabsd-branding) (keep the file names, or change `lib/branding.sh`) |
+| Packages on the live system | [`packages.txt`](../packages.txt), then check the size: `python3 size.py` |
+| Live session behaviour | [`live/`](../live) |
+| Boot menu entries | [`boot/local.lua`](../boot/local.lua) |
+| Installer pages | [`installer/qml/`](https://github.com/nimonht/lunabsd-installer/tree/main/qml); logic in [`installer/luna_installer/`](https://github.com/nimonht/lunabsd-installer/tree/main/luna_installer) |
 | What an installation sets up | `setup.sh` and `stages/`, as before |
 
 The name "FreeBSD" belongs to the FreeBSD Foundation; a derived system must
@@ -199,9 +206,9 @@ python3 tests/installer-test.py        # installer logic (any OS, no Qt)
 QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
   python3 installer/luna-installer --screenshots /tmp/shots   # every page, fails on QML warnings (needs PyQt6)
 python3 installer/luna-installer --demo                       # click through it (nothing is changed)
-sh tests/vm/run-live-test.sh iso/out/lunabsd-*.iso uefi        # boot the ISO in QEMU
-sh tests/vm/run-secureboot-test.sh iso/out/lunabsd-*.iso setup # Secure Boot, Setup Mode (OVMF)
-sh tests/vm/run-secureboot-test.sh iso/out/lunabsd-*.iso mok   # Secure Boot with shim and MokManager (needs tesseract)
+sh tests/vm/run-live-test.sh out/lunabsd-*.iso uefi        # boot the ISO in QEMU
+sh tests/vm/run-secureboot-test.sh out/lunabsd-*.iso setup # Secure Boot, Setup Mode (OVMF)
+sh tests/vm/run-secureboot-test.sh out/lunabsd-*.iso mok   # Secure Boot with shim and MokManager (needs tesseract)
 ```
 
 `run-live-test.sh` boots the ISO in QEMU (UEFI by default, `bios` as second

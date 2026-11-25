@@ -5,9 +5,16 @@ name: ISO
 # a tag like v0.1: then the ISO is also published as a release. An ISO that
 # passed the boot tests gets a signed build attestation (Sigstore, no key to
 # keep): anyone can check it came from this workflow and commit with
-# `gh attestation verify ISO -R nimonht/LunaBSD`.
+# `gh attestation verify ISO -R nimonht/lunabsd-iso`.
+# The LunaBSD tree it carries is lunabsd-setup (at the ref given, main by
+# default) with the parts its components.conf names, put together by its
+# tools/compose.sh.
 on:
   workflow_dispatch:
+    inputs:
+      setup_ref:
+        description: lunabsd-setup branch, tag or commit
+        default: main
   push:
     tags: ['v*']
 
@@ -21,8 +28,19 @@ jobs:
   iso:
     runs-on: ubuntu-latest
     timeout-minutes: 300
+    defaults:
+      run:
+        working-directory: lunabsd-iso
     steps:
       - uses: actions/checkout@v4
+        with:
+          path: lunabsd-iso
+
+      - uses: actions/checkout@v4
+        with:
+          repository: nimonht/lunabsd-setup
+          ref: ${{ inputs.setup_ref || 'main' }}
+          path: lunabsd-setup
 
       - name: Make room on the runner
         run: |
@@ -45,36 +63,36 @@ jobs:
       - name: Build the ISO
         env:
           VM_MEM: "12288"
-        run: sh iso/build-in-vm.sh
+        run: sh build-in-vm.sh
 
       - name: Boot the ISO (UEFI, as a DVD)
-        run: sh tests/vm/run-live-test.sh iso/out/*.iso uefi
+        run: sh tests/vm/run-live-test.sh out/*.iso uefi
 
       - name: Boot the ISO (UEFI, as a USB stick)
         env:
           MEDIA: usb
           WORK: tests/vm/live-work-usb
-        run: sh tests/vm/run-live-test.sh iso/out/*.iso uefi
+        run: sh tests/vm/run-live-test.sh out/*.iso uefi
 
       - name: KDE Plasma's way on the live stick (forced; it must fall back to the installer in a VM)
         env:
           PLASMA: fallback
           WORK: tests/vm/live-work-plasma
-        run: sh tests/vm/run-live-test.sh iso/out/*.iso uefi
+        run: sh tests/vm/run-live-test.sh out/*.iso uefi
 
       - name: Secure Boot in Setup Mode (own keys enrolled; signed loader starts, unsigned refused)
-        run: sh tests/vm/run-secureboot-test.sh iso/out/*.iso setup
+        run: sh tests/vm/run-secureboot-test.sh out/*.iso setup
 
       - name: Secure Boot with Microsoft's keys (shim, MokManager, MOK request)
         env:
           WORK: tests/vm/sb-work-mok
-        run: sh tests/vm/run-secureboot-test.sh iso/out/*.iso mok
+        run: sh tests/vm/run-secureboot-test.sh out/*.iso mok
 
       # Only reached when every boot test above passed.
       - name: Sign where the ISO came from (build attestation)
         uses: actions/attest@v4
         with:
-          subject-path: 'iso/out/*.iso'
+          subject-path: 'lunabsd-iso/out/*.iso'
 
       - name: Keep the result
         if: always()
@@ -82,11 +100,11 @@ jobs:
         with:
           name: lunabsd-iso
           path: |
-            iso/out/
-            tests/vm/live-work*/serial.log
-            tests/vm/live-work*/screen.png
-            tests/vm/sb-work*/*.log
-            tests/vm/sb-work*/*.png
+            lunabsd-iso/out/
+            lunabsd-iso/tests/vm/live-work*/serial.log
+            lunabsd-iso/tests/vm/live-work*/screen.png
+            lunabsd-iso/tests/vm/sb-work*/*.log
+            lunabsd-iso/tests/vm/sb-work*/*.png
           compression-level: 0
 
       - name: Publish the release
@@ -94,5 +112,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" iso/out/* --title "LunaBSD $GITHUB_REF_NAME" \
-            --notes "Write the ISO to a USB stick (a USB image writer in DD mode, a USB image writer or dd) and start the computer from it. Check the download: sha256sum -c *.sha256 (catches a broken download). To check that this ISO was built by the project's own workflow, with GitHub's command-line tool: gh attestation verify lunabsd-*.iso -R nimonht/LunaBSD"
+          gh release create "$GITHUB_REF_NAME" out/* --title "LunaBSD $GITHUB_REF_NAME" \
+            --notes "Write the ISO to a USB stick (a USB image writer in DD mode, a USB image writer or dd) and start the computer from it. Check the download: sha256sum -c *.sha256 (catches a broken download). To check that this ISO was built by the project's own workflow, with GitHub's command-line tool: gh attestation verify lunabsd-*.iso -R nimonht/lunabsd-iso"

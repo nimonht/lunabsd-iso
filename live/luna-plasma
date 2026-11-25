@@ -1,7 +1,7 @@
 #!/bin/sh
 # Written by FreeBSD-setup: start KDE Plasma (Wayland) for the LunaBSD live
 # user. Run from ~/.profile on the first console, where luna_live has the
-# user logged in automatically (iso/live/luna_live says why not from SDDM).
+# user logged in automatically (live/luna_live says why not from SDDM).
 #
 # The command is the one in Plasma's own session file (wayland-sessions/
 # plasma.desktop, as FreeBSD packages it): a D-Bus session, a ConsoleKit2

@@ -9,7 +9,7 @@
 # the kernel needs no graphics card), and with MEDIA=usb checks that the
 # live system saved a report of its start on the stick (LUNALOGS).
 #
-#   sh tests/vm/run-live-test.sh iso/out/lunabsd-0.1-amd64.iso [uefi|bios]
+#   sh tests/vm/run-live-test.sh out/lunabsd-0.1-amd64.iso [uefi|bios]
 #
 # MEDIA=usb attaches the ISO as a USB stick (the hybrid GPT and its EFI
 # partition, as when written with a USB image writer or dd) instead of a DVD.
@@ -21,7 +21,7 @@
 # PLASMA=fallback (UEFI) makes the live system go the KDE Plasma way although
 # QEMU has no graphics driver (luna.test_plasma): the live user is logged in
 # on the first console, Plasma is tried and fails, and the installer must
-# take over by itself (iso/live/luna-plasma, luna_live fallback).
+# take over by itself (live/luna-plasma, luna_live fallback).
 #
 # Needs qemu-system-x86_64, OVMF (for uefi), python3. Works without KVM
 # (slow: several minutes). Result: tests/vm/live-work/serial.log and
@@ -30,6 +30,10 @@ set -eu
 ISO=$(realpath "${1:?usage: run-live-test.sh ISO [uefi|bios]}")
 FW=${2:-uefi}
 HERE=$(cd "$(dirname "$0")" && pwd)
+# drive.py (typing on the serial console) is lunabsd-setup's, a checkout next
+# to this repository
+DRIVE_PY=${LUNABSD_SETUP:-$(dirname "$(dirname "$(dirname "$HERE")")")/lunabsd-setup}/tests/vm/drive.py
+[ -f "$DRIVE_PY" ] || { echo "$0: $DRIVE_PY is missing (clone lunabsd-setup next to this repository, or set LUNABSD_SETUP)" >&2; exit 1; }
 W="${WORK:-$HERE/live-work}"
 OVMF_CODE=${OVMF_CODE:-/usr/share/OVMF/OVMF_CODE_4M.fd}
 OVMF_VARS=${OVMF_VARS:-/usr/share/OVMF/OVMF_VARS_4M.fd}
@@ -105,7 +109,7 @@ qemu-system-x86_64 -machine q35 -accel "$ACCEL" -cpu "$CPU" -smp 4 -m "${VM_MEM:
 # there). Then the test can only wait and take a picture.
 rc=0
 if [ "$FW" = uefi ]; then
-	python3 "$HERE/drive.py" "$W/ser.sock" "$W/serial.log" "$W/steps.json" --stop || rc=$?
+	python3 "$DRIVE_PY" "$W/ser.sock" "$W/serial.log" "$W/steps.json" --stop || rc=$?
 else
 	sleep "${BIOS_WAIT:-900}"
 fi

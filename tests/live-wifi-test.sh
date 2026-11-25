@@ -1,6 +1,6 @@
 #!/bin/sh
 # tests/live-wifi-test.sh - the live system's Intel Wi-Fi driver choice
-# (luna_live_wifi in iso/live/luna_live): iwlwifi, and iwm only for cards
+# (luna_live_wifi in live/luna_live): iwlwifi, and iwm only for cards
 # iwm drives when iwlwifi makes no Wi-Fi device of them. That code runs at
 # start on real hardware only; here pciconf, sysctl, devctl, kldload and
 # sleep are stand-ins. Runs anywhere with a POSIX sh.
@@ -11,7 +11,7 @@ trap 'rm -rf "$T"' EXIT
 STATE=$T
 
 # the functions, out of the rc script (which needs FreeBSD's rc.subr)
-eval "$(sed -n '/^LUNA_IWM_IDS=/p;/^luna_live_wifi_up()/,/^}/p;/^luna_live_iwm_card()/,/^}/p;/^luna_live_wifi_wait()/,/^}/p;/^luna_live_wifi()/,/^}/p' "$HERE/../iso/live/luna_live")"
+eval "$(sed -n '/^LUNA_IWM_IDS=/p;/^luna_live_wifi_up()/,/^}/p;/^luna_live_iwm_card()/,/^}/p;/^luna_live_wifi_wait()/,/^}/p;/^luna_live_wifi()/,/^}/p' "$HERE/../live/luna_live")"
 
 pciconf() { printf '%s\n' "$PCI"; }
 sysctl() { cat "$T/wlan" 2>/dev/null; }

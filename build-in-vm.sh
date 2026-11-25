@@ -1,18 +1,19 @@
 #!/bin/sh
 #
-# iso/build-in-vm.sh - build the LunaBSD ISO from Linux (or any system with
+# build-in-vm.sh - build the LunaBSD ISO from Linux (or any system with
 # QEMU): boots FreeBSD's official cloud image in a virtual machine, runs
-# iso/build.sh in it, and copies the ISO back. CI uses this too.
+# build.sh in it, and copies the ISO back. CI uses this too.
 #
-#   sh iso/build-in-vm.sh
+#   sh build-in-vm.sh
 #
 # Needs: qemu-system-x86_64, qemu-img, xz, curl, ssh/ssh-keygen and one of
 # genisoimage, mkisofs or xorriso. With KVM (/dev/kvm) it takes about as long
 # as a native build; without, several hours.
-# Result: iso/out/ (as iso/build.sh). The VM's files: iso/vm/ (reused).
+# Result: out/ (as build.sh). The VM's files: vm/ (reused).
 #
-# Environment (besides iso/build.sh's, which are passed on):
-#   VM_DIR=DIR        where the VM lives (default iso/vm)
+# Environment (besides build.sh's, which are passed on; LUNABSD_TREE and
+# LUNABSD_SETUP work as there):
+#   VM_DIR=DIR        where the VM lives (default vm/)
 #   VM_MEM=MB         memory of the VM (default 8192)
 #   VM_CPUS=N         processors (default: all)
 #   VM_SSH_PORT=N     port on 127.0.0.1 for SSH into the VM (default 2224)
@@ -22,10 +23,23 @@
 set -eu
 
 HERE=$(cd "$(dirname "$0")" && pwd)
-REPO_DIR=$(dirname "$HERE")
-. "$REPO_DIR/distro.conf"
-REL=${FREEBSD_RELEASE}
 D=${VM_DIR:-$HERE/vm}
+mkdir -p "$D"
+# The LunaBSD tree the image carries (see build.sh), composed here.
+if [ -n "${LUNABSD_TREE:-}" ]; then
+	TREE=$LUNABSD_TREE
+else
+	_setup=${LUNABSD_SETUP:-$(dirname "$HERE")/lunabsd-setup}
+	[ -f "$_setup/tools/compose.sh" ] || {
+		echo "build-in-vm.sh: no lunabsd-setup checkout at $_setup: clone it next to this repository, or set LUNABSD_SETUP or LUNABSD_TREE" >&2
+		exit 1
+	}
+	TREE=$D/tree
+	rm -rf "$TREE"
+	sh "$_setup/tools/compose.sh" "$TREE"
+fi
+. "$TREE/distro.conf"
+REL=${FREEBSD_RELEASE}
 OUT=${OUT:-$HERE/out}
 PORT=${VM_SSH_PORT:-2224}
 IMG_URL="https://download.freebsd.org/releases/VM-IMAGES/$REL/amd64/Latest"
@@ -89,15 +103,16 @@ until $SSH true 2>/dev/null; do
 	sleep 5
 done
 
-log "Copying the repository into the VM"
-$SSH 'rm -rf /root/luna && mkdir -p /root/luna'
-(cd "$REPO_DIR" && tar -cf - --exclude ./.git --exclude ./iso/work --exclude ./iso/out --exclude ./iso/vm \
-	--exclude ./tests/vm/work --exclude './tests/vm/live-work*' --exclude './tests/vm/sb-work*' --exclude ./tests/stick-logs .) | $SSH 'tar -xf - -C /root/luna'
+log "Copying this repository and the LunaBSD tree into the VM"
+$SSH 'rm -rf /root/luna-iso /root/luna-tree && mkdir -p /root/luna-iso /root/luna-tree'
+(cd "$HERE" && tar -cf - --exclude ./.git --exclude ./work --exclude ./out --exclude ./vm \
+	--exclude './tests/vm/live-work*' --exclude './tests/vm/sb-work*' --exclude ./tests/stick-logs .) | $SSH 'tar -xf - -C /root/luna-iso'
+(cd "$TREE" && tar -cf - .) | $SSH 'tar -xf - -C /root/luna-tree'
 if [ -n "${EXTRA_CA:-}" ]; then
 	$SSH 'cat > /root/build-ca.pem' < "$EXTRA_CA"
 fi
 
-# iso/build.sh's settings, passed on when set here.
+# build.sh's settings, passed on when set here.
 envs=""
 for v in FREEBSD_RELEASE PKG_BRANCH PKG_SITE DIST_SITE PATCH_BASE ZSTD_LEVEL STEPS SECURE_BOOT; do
 	eval "_v=\${$v:-}"
@@ -116,7 +131,7 @@ fi
 [ -n "${BUILD_PROXY:-}" ] && envs="$envs HTTPS_PROXY='$BUILD_PROXY' https_proxy='$BUILD_PROXY'"
 
 log "Building (output follows)"
-$SSH "cd /root/luna && env WORK=/build/work OUT=/build/out $envs sh iso/build.sh"
+$SSH "cd /root/luna-iso && env LUNABSD_TREE=/root/luna-tree WORK=/build/work OUT=/build/out $envs sh build.sh"
 $SSH 'rm -rf /root/sb'
 
 log "Copying the ISO out"

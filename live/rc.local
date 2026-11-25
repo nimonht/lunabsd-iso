@@ -7,7 +7,11 @@
 if [ "$(cat /var/run/luna-live/session 2>/dev/null)" = text ]; then
 	echo
 	echo "Starting the LunaBSD text-mode installer..."
-	/bin/sh /usr/local/share/freebsd-setup/install.sh
+	# rc runs this without a terminal type (the installer would fall back to
+	# plain numbered prompts instead of its menus) and without /usr/local in
+	# PATH (where luna-wifi, its Wi-Fi helper, is). The console speaks xterm.
+	env TERM=xterm PATH="/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin" \
+		/bin/sh /usr/local/share/freebsd-setup/install.sh
 	echo
 	echo "The installer has ended. Log in as root (no password) to use the live"
 	echo "system's console, or type: shutdown -r now"

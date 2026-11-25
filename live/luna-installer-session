@@ -7,7 +7,7 @@
 
 xsetroot -solid '#0B1020' 2>/dev/null
 setxkbmap us 2>/dev/null
-openbox --config-file /usr/local/share/freebsd-setup/iso/live/openbox-rc.xml &
+openbox --config-file /usr/local/share/luna-live/openbox-rc.xml &
 while :; do
 	/usr/local/bin/luna-installer --kiosk
 	sleep 1
