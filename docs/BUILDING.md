@@ -74,7 +74,7 @@ signature, made without any key to keep, saying which workflow run and
 commit produced exactly these bytes. Check one with GitHub's CLI:
 
 ```sh
-gh attestation verify lunabsd-0.1-amd64.iso -R nimonht/LunaBSD
+gh attestation verify lunabsd-0.1-amd64.iso -R nimonht/lunabsd-iso
 ```
 
 The `.sha256` file next to the ISO only shows that a download is not broken
