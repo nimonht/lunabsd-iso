@@ -7,3 +7,4 @@
 /tests/vm/sb-work*/
 /tests/stick-logs/
 __pycache__/
+out-build.log
