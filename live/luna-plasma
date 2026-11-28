@@ -33,14 +33,16 @@ fi
 # KWin's own messages about the session and the graphics card (it says
 # little by default).
 export QT_LOGGING_RULES="${QT_LOGGING_RULES:-kwin_core.debug=true;kwin_wayland_drm.debug=true}"
-# Watchdog. Plasma is up once its shell (plasmashell) runs; the report on
-# the USB stick (luna-live-report) says so a minute later. It has failed
-# when KWin gave up (it says "broken": no graphics it can draw with), when
-# neither the shell nor KWin runs after 90 s, or when no shell runs after
-# 180 s (a first start on a slow machine can take long while KWin runs).
-# KWin does not always end after giving up (seen in QEMU: it hung, and
-# nothing else ended the session), so the session is ended here and the
-# installer takes over, as when Plasma stops by itself.
+# Watchdog. Plasma has failed when KWin gave up (it says "broken": no
+# graphics it can draw with), when KWin is gone after 90 s, or when Plasma is
+# not up after 180 s (a first start on a slow machine can take long). It is
+# up when its shell (plasmashell) and KWin both run, checked 15 s after the
+# start: the shell starts even when KWin has given up ("Did not find a valid
+# screen"), so the shell alone proves nothing (that let a QEMU test hang).
+# Once up, the report on the USB stick (luna-live-report) says so a minute
+# later. KWin does not always end after giving up (seen in QEMU: it hung),
+# so a failed session is ended here and the installer takes over, as when
+# Plasma stops by itself.
 _failed=/tmp/.luna-plasma-failed.$$
 rm -f "$_failed"
 _seen=$(wc -l < "$LOG")    # (only this start's messages count)
@@ -49,12 +51,13 @@ _me=$(id -u)
 	_t=0
 	while :; do
 		sleep 3; _t=$((_t + 3))
-		if pgrep -U "$_me" -x plasmashell > /dev/null; then
+		tail -n +"$((_seen + 1))" "$LOG" | grep -q 'We are going to quit KWin now as it is broken' && break
+		if [ "$_t" -ge 15 ] && pgrep -U "$_me" -x plasmashell > /dev/null &&
+			pgrep -U "$_me" -f kwin_wayland > /dev/null; then
 			sleep 60
 			/usr/local/bin/doas timeout 90 /usr/local/libexec/luna-live-report plasma
 			exit 0
 		fi
-		tail -n +"$((_seen + 1))" "$LOG" | grep -q 'We are going to quit KWin now as it is broken' && break
 		[ "$_t" -ge 180 ] && break
 		[ "$_t" -ge 90 ] && ! pgrep -U "$_me" -f kwin_wayland > /dev/null && break
 	done
