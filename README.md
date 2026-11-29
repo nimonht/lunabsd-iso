@@ -12,7 +12,7 @@ What LunaBSD is: [lunabsd-setup](https://github.com/nimonht/lunabsd-setup).
 | `packages.txt`, `size.py` | the packages on the image, and its size before building |
 | `ramdisk/`, `boot/` | the first start: the ramdisk that copies the system into memory, the boot menu |
 | `live/` | the live session: graphics driver and desktop choice (`luna_live`), KDE Plasma's start (`luna-plasma`), the reports saved on the stick (`luna-live-report`) |
-| `tests/` | the live session in QEMU, Secure Boot with OVMF, the Intel Wi-Fi choice, reading the stick's reports |
+| `tests/` | the live session in QEMU (with the graphical installer on the image's own Qt), a picture of the boot menu, Secure Boot with OVMF, the Intel Wi-Fi choice, reading the stick's reports |
 | `docs/BUILDING.md` | how all of it works, and how to change and test it |
 
 The image carries the LunaBSD tree, [lunabsd-setup](https://github.com/nimonht/lunabsd-setup)

@@ -11,7 +11,16 @@ openbox --config-file /usr/local/share/luna-live/openbox-rc.xml &
 wm=$!
 # As long as this X session lasts (openbox ends with its X server): a loop
 # outliving its display started the installer every second, failing, for good.
+# An installer that ends with an error within 10 seconds of starting waits 5
+# more before the next try, so that a crash does not turn this into a busy
+# loop. (A running installation does not depend on it: the installer started
+# again finds it and shows its progress.)
 while kill -0 "$wm" 2>/dev/null; do
+	_t=$(date +%s)
 	/usr/local/bin/luna-installer --kiosk
+	_rc=$?
+	if [ "$_rc" -ne 0 ] && [ $(($(date +%s) - _t)) -lt 10 ]; then
+		sleep 5
+	fi
 	sleep 1
 done

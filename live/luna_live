@@ -263,9 +263,20 @@ CONF
 	luna_live_reason_note
 }
 
-# Shutdown: the report on the stick gets the session's last state.
+# Shutdown: an installation still running is stopped first, and what it had
+# made on the disk is removed (install.sh --stop waits for that, up to 120 s;
+# 60 s here, then the shutdown goes on: the next start of the installer finds
+# the unfinished installation and offers to clean it up). Then the report on
+# the stick gets the session's last state.
+# The time all this may take: rcshutdown_timeout (live/rc.conf).
 luna_live_stop()
 {
+	local _install=/usr/local/share/freebsd-setup/install.sh
+	# Before anything else, and whatever state the live session is in: with
+	# no installation running, --stop only says so.
+	if [ -f "$_install" ] && grep -q -- '--stop' "$_install" 2> /dev/null; then
+		timeout 60 /bin/sh "$_install" --stop > /dev/null 2>&1 || true
+	fi
 	[ -d "$STATE" ] || return 0
 	timeout 90 /usr/local/libexec/luna-live-report shutdown > /dev/null 2>&1 || true
 }

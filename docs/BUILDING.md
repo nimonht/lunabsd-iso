@@ -207,6 +207,7 @@ QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
   python3 installer/luna-installer --screenshots /tmp/shots   # every page, fails on QML warnings (needs PyQt6)
 python3 installer/luna-installer --demo                       # click through it (nothing is changed)
 sh tests/vm/run-live-test.sh out/lunabsd-*.iso uefi        # boot the ISO in QEMU
+sh tests/vm/bootmenu-shot.sh out/lunabsd-*.iso 1920x1080  # a picture of the boot menu on a framebuffer
 sh tests/vm/run-secureboot-test.sh out/lunabsd-*.iso setup # Secure Boot, Setup Mode (OVMF)
 sh tests/vm/run-secureboot-test.sh out/lunabsd-*.iso mok   # Secure Boot with shim and MokManager (needs tesseract)
 ```
@@ -219,12 +220,29 @@ installer, and saves a picture of the screen as
 `tests/vm/live-work/screen.png`. It also loads every graphics driver in the
 image (no graphics card is needed to see that a module links against the
 kernel), and with `MEDIA=usb` checks that a report of the start reached the
-stick. What it cannot test: the KDE Plasma live session and whether a
+stick. As the live user it also runs the installer on the image's own PyQt6
+and Qt, off screen (`INSTALLER_CHECKS=no` skips this): `luna-installer
+--screenshots` must load every page without a QML warning, the tree's
+`installer/tests/behaviour-test.py` must pass when the tree has one, and a
+`slotresult=` line says whether the PyQt6 package gives slots declared with
+`result=` a return type (FreeBSD's PyQt6 6.11.0 with Qt 6.11.2 or newer does
+not: QML gets `undefined`; this only goes into the report as `info:`). What it
+cannot test: the KDE Plasma live session and whether a
 graphics driver drives a real card. Try those on real hardware. Afterwards,
 from Linux, `sh tests/stick-logs.sh` copies the stick's reports to
 `tests/stick-logs/` and shows the newest (it mounts the EFI partition
 read-only). Inside a running live session, `tests/desktop-probe.sh` records
 more.
+
+`bootmenu-shot.sh` boots the ISO with OVMF on a QEMU screen of the given size
+(1920x1080 by default; the standard VGA runs 1366x768 as 1360x768), presses space
+to stop the countdown, and saves what the screen shows as `menu.png` in
+`tests/vm/live-work-bootmenu-WIDTHxHEIGHT/`. Look at it: the name in the
+picture must be whole. The guest has no serial port on purpose, because
+with one in the firmware's console the loader stays in text mode and shows
+the ASCII rows, as the serial line of a real computer would. The script
+fails when it sees text. It tests the pictures `lunabsd-brand.png` and
+`lunabsd-logo.png` of the branding, which a real UEFI computer shows.
 
 To try an installation from the live system without a USB stick, start the
 ISO in a VM with a second, empty disk (`qemu-img create -f qcow2 disk.qcow2

@@ -23,6 +23,15 @@
 # on the first console, Plasma is tried and fails, and the installer must
 # take over by itself (live/luna-plasma, luna_live fallback).
 #
+# The installer is also checked on the real FreeBSD packages (neither PLASMA
+# nor DRIVER set; INSTALLER_CHECKS=no leaves it out, =yes forces it): as the
+# live user, off screen, a PyQt6 slot-result check (reported with "info:", it
+# documents a bug of FreeBSD's PyQt6 package and never fails), then
+# "luna-installer --screenshots" (every page must load without a QML warning)
+# and, when the image has them, installer/tests/installer-test.py and
+# installer/tests/behaviour-test.py. The
+# tree's tests reach the image: build.sh copies the whole composed tree.
+#
 # Needs qemu-system-x86_64, OVMF (for uefi), python3. Works without KVM
 # (slow: several minutes). Result: tests/vm/live-work/serial.log and
 # screen.png; exit status 0 when every check passed.
@@ -68,9 +77,64 @@ if [ -n \"\$_e\" ] && mount -t msdosfs -o ro /dev/\$_e /mnt; then ls /mnt/LUNALO
 grep -c '^=====' /mnt/LUNALOGS/*.txt | sed 's/^/stick-sections: /'; umount /mnt; fi; \
 for m in i915kms amdgpu /boot/modules/radeonkms.ko nvidia-drm; do kldload -n \$m > /dev/null 2>&1; printf 'kmod %s=%s\\n' \$m \$?; done; \
 printf 'CHECKS-%s\\n' DONE"
-python3 - "$W/steps.json" "$FW" "$checks" "${PLASMA:-}" "${DRIVER:-}" <<'PY'
+# The installer's own checks, a script for the live system: typed in after the
+# checks above as gzip + base64 in short lines (the serial line is slow and
+# long lines are fragile), then run. It prints lines the checks below read.
+INSTALLER_CHECKS=${INSTALLER_CHECKS:-}
+[ -n "$INSTALLER_CHECKS" ] || { [ -z "${PLASMA:-}${DRIVER:-}" ] && INSTALLER_CHECKS=yes || INSTALLER_CHECKS=no; }
+: > "$W/lt.b64"
+if [ "$INSTALLER_CHECKS" = yes ]; then
+	cat > "$W/lt.sh" <<'LT'
+T=/tmp/lt
+TREE=/usr/local/share/freebsd-setup
+PY=/usr/local/bin/python3
+QT="env QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software HOME=$T"
+rm -rf $T; mkdir -p $T; chown luna $T
+# Does this PyQt6 give a slot declared with result=str a return type? (6.11.0
+# with Qt 6.11.2 or newer registers it as void: QML then gets undefined.)
+cat > $T/meta.py <<'PYEOF'
+from PyQt6.QtCore import PYQT_VERSION_STR, QObject, pyqtSlot, qVersion
+class T(QObject):
+    @pyqtSlot(str, result=str)
+    def f(self, s):
+        return s
+m = T().metaObject()
+i = m.indexOfMethod("f(QString)")
+t = m.method(i).typeName() if i >= 0 else "unknown"
+print("slotresult=%s PyQt6 %s Qt %s" % ({"QString": "ok", "void": "void"}.get(t, "unknown"), PYQT_VERSION_STR, qVersion()))
+PYEOF
+su -m luna -c "$QT $PY $T/meta.py" 2>&1 | tail -n 5
+# Every page loads, with no QML warning (the installer exits with an error)
+timeout 900 su -m luna -c "$QT /usr/local/bin/luna-installer --screenshots $T/shots" > $T/shots.log 2>&1
+rc=$?
+echo "shots-exit=$rc"
+grep -a -E '\.qml:[0-9]+|qrc:|file://|^luna-installer:|Traceback' $T/shots.log | head -n 40 | sed 's/^/shots: /'
+[ "$rc" -eq 0 ] || tail -n 15 $T/shots.log | sed 's/^/shots-tail: /'
+# The installer's logic test (no slot gives QML a result, ask() answers), when the tree has one
+I=$TREE/installer/tests/installer-test.py
+if [ -f $I ]; then
+	timeout 600 su -m luna -c "$QT LUNABSD_TREE=$TREE $PY $I" > $T/logic.log 2>&1
+	echo "logic-exit=$?"
+	tail -n 30 $T/logic.log | sed 's/^/logic: /'
+else
+	echo "logic-exit=absent"
+fi
+# The installer's behaviour test, when the tree has one (about 2.5 minutes with KVM)
+B=$TREE/installer/tests/behaviour-test.py
+if [ -f $B ]; then
+	timeout 1800 su -m luna -c "$QT LUNABSD_TREE=$TREE $PY $B" > $T/behaviour.log 2>&1
+	rc=$?
+	echo "behaviour-exit=$rc"
+	tail -n 40 $T/behaviour.log | sed 's/^/behaviour: /'
+else
+	echo "behaviour-exit=absent"
+fi
+LT
+	gzip -9 < "$W/lt.sh" | base64 | tr -d '\n' | fold -w 150 > "$W/lt.b64"
+fi
+python3 - "$W/steps.json" "$FW" "$checks" "${PLASMA:-}" "${DRIVER:-}" "$W/lt.b64" <<'PY'
 import json, sys
-out, fw, checks, plasma, driver = sys.argv[1:6]
+out, fw, checks, plasma, driver, ltb64 = sys.argv[1:7]
 steps = []
 if fw == "uefi":
     # the boot menu is on the serial line too (OVMF); send the kernel there
@@ -93,6 +157,12 @@ if plasma == "fallback":
 steps += [[r"login:", "root\r", 5400],
           [r"#\s*$", checks + "\r", 300],
           [r"CHECKS-DONE", "", 900]]
+chunks = open(ltb64).read().split()
+if chunks:
+    steps += [[r"#\s*$", "rm -f /tmp/lt.b64\r", 60]]
+    steps += [[r"#\s*$", "echo %s >> /tmp/lt.b64\r" % c, 60] for c in chunks]
+    steps += [[r"#\s*$", "b64decode -r < /tmp/lt.b64 | gunzip > /tmp/lt.sh; sh /tmp/lt.sh; printf 'LT-%s\\n' DONE\r", 60],
+              [r"LT-DONE", "", 3600]]
 json.dump(steps, open(out, "w"))
 PY
 
@@ -191,6 +261,41 @@ else
 	else
 		echo "ok:   no report written on a DVD"
 	fi
+fi
+# The installer on FreeBSD's own PyQt6 and Qt (INSTALLER_CHECKS above).
+if [ "$INSTALLER_CHECKS" = yes ]; then
+	sr=$(printf '%s\n' "$log" | sed -n 's/^slotresult=//p' | tail -1)
+	case "$sr" in
+	void*) echo "info: PyQt6 registers slot results as void here ($sr): a bug of FreeBSD's PyQt6 package, which the installer works around" ;;
+	ok*) echo "info: PyQt6 slot results work here ($sr)" ;;
+	unknown*) echo "info: the PyQt6 slot result check could not find its slot ($sr)" ;;
+	*) echo "info: the PyQt6 slot result check printed nothing (see $W/serial.log)" ;;
+	esac
+	if printf '%s\n' "$log" | grep -a -q '^shots-exit=0'; then
+		echo "ok:   luna-installer --screenshots loads every page without a QML warning"
+	else
+		echo "FAIL: luna-installer --screenshots (off screen) did not end well:"
+		printf '%s\n' "$log" | grep -a -E '^(shots-exit=|shots: |shots-tail: )' | head -n 60 | sed 's/^/        /'
+		fail=1
+	fi
+	lt=$(printf '%s\n' "$log" | sed -n 's/^logic-exit=//p' | tail -1)
+	case "$lt" in
+	0) echo "ok:   the installer's logic test passed" ;;
+	absent) echo "info: this image's tree has no installer/tests/installer-test.py" ;;
+	*)
+		echo "FAIL: the installer's logic test (exit status ${lt:-none}):"
+		printf '%s\n' "$log" | grep -a '^logic: ' | tail -n 30 | sed 's/^/        /'
+		fail=1 ;;
+	esac
+	bt=$(printf '%s\n' "$log" | sed -n 's/^behaviour-exit=//p' | tail -1)
+	case "$bt" in
+	0) echo "ok:   the installer's behaviour test passed" ;;
+	absent) echo "info: this image's tree has no installer/tests/behaviour-test.py" ;;
+	*)
+		echo "FAIL: the installer's behaviour test (exit status ${bt:-none}):"
+		printf '%s\n' "$log" | grep -a '^behaviour: ' | tail -n 40 | sed 's/^/        /'
+		fail=1 ;;
+	esac
 fi
 echo "screen: $W/screen.png"
 exit "$fail"

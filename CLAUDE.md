@@ -26,9 +26,17 @@ Tests (Linux):
 sh tests/live-wifi-test.sh                          # Intel Wi-Fi driver choice
 sh build-in-vm.sh                                   # the ISO, in a FreeBSD VM
 sh tests/vm/run-live-test.sh out/lunabsd-*.iso uefi # MEDIA=usb, PLASMA=fallback, DRIVER=i915kms
+sh tests/vm/bootmenu-shot.sh out/lunabsd-*.iso 1920x1080  # the boot menu on a framebuffer (UEFI): a picture to look at
 sh tests/vm/run-secureboot-test.sh out/lunabsd-*.iso setup|mok
 ```
 
 On an Linux-style host pass
 `OVMF_CODE=/usr/share/edk2/x64/OVMF_CODE.4m.fd OVMF_VARS=/usr/share/edk2/x64/OVMF_VARS.4m.fd`.
 QEMU has no KMS graphics: the live KDE session runs only on real hardware.
+
+`run-live-test.sh` also runs the graphical installer on the image's own
+PyQt6 and Qt (`INSTALLER_CHECKS=no` leaves it out): `luna-installer
+--screenshots` off screen must load every page without a QML warning, the tree's
+`installer/tests/behaviour-test.py` (when it has one) must pass, and a
+slot-result check reports with `info:` whether FreeBSD's PyQt6 package has the
+bug that makes value-returning slots give QML `undefined`.
