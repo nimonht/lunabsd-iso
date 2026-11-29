@@ -76,6 +76,10 @@ if fw == "uefi":
     # the boot menu is on the serial line too (OVMF); send the kernel there
     steps += [[r"Escape to loader prompt", "3", 900],
               [r"OK", 'set console="comconsole,efi"\r', 300]]
+    # (Not hw.broken_txfifo=1, FreeBSD's tunable for QEMU's UART: with it
+    # every test lost its serial line right after the root prompt. Without
+    # it that happens now and then when two test VMs run at once: run the
+    # tests one after another to be sure.)
     if plasma == "fallback":
         steps += [[r"OK", "set luna.test_plasma=1\r", 60]]
     if driver:

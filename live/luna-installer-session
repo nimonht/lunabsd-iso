@@ -8,7 +8,10 @@
 xsetroot -solid '#0B1020' 2>/dev/null
 setxkbmap us 2>/dev/null
 openbox --config-file /usr/local/share/luna-live/openbox-rc.xml &
-while :; do
+wm=$!
+# As long as this X session lasts (openbox ends with its X server): a loop
+# outliving its display started the installer every second, failing, for good.
+while kill -0 "$wm" 2>/dev/null; do
 	/usr/local/bin/luna-installer --kiosk
 	sleep 1
 done
