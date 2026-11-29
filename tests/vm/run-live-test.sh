@@ -77,14 +77,19 @@ if fw == "uefi":
     steps += [[r"Escape to loader prompt", "3", 900],
               [r"OK", 'set console="comconsole,efi"\r', 300]]
     # (Not hw.broken_txfifo=1, FreeBSD's tunable for QEMU's UART: with it
-    # every test lost its serial line right after the root prompt. Without
-    # it that happens now and then when two test VMs run at once: run the
-    # tests one after another to be sure.)
+    # every test lost its serial line right after the root prompt.)
     if plasma == "fallback":
         steps += [[r"OK", "set luna.test_plasma=1\r", 60]]
     if driver:
         steps += [[r"OK", "set luna.test_driver=%s\r" % driver, 60]]
     steps += [[r"OK", "boot\r", 60]]
+# The Plasma attempt and its fallback come right after the login prompt.
+# Booted from a USB stick, a root login typed in that very second lost the
+# serial line (no echo, no kernel message, three times; the fallback itself
+# worked: installer up, report saved). Not seen booted as a DVD, nor with
+# root logged in earlier: the fallback test logs in once they are over.
+if plasma == "fallback":
+    steps += [[r"login:", "", 5400], ["", "", 90], ["", "\r", 1]]
 steps += [[r"login:", "root\r", 5400],
           [r"#\s*$", checks + "\r", 300],
           [r"CHECKS-DONE", "", 900]]
