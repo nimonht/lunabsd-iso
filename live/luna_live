@@ -215,7 +215,9 @@ luna_live_start()
 	. "$FBS_LIB/wifi.sh"
 	_n=0
 	for _dev in $(sysctl -n net.wlan.devices 2>/dev/null); do
-		_args=$(wifi_country_args "$(wifi_country_probe "$_dev")" || true)
+		_votes=$(wifi_country_probe "$_dev")
+		_args=$(wifi_country_args "$(printf '%s\n' "$_votes" | awk 'NR == 1 { print $2 }')" || true)
+		echo "== Wi-Fi $_dev: countries the access points announce (votes, one per channel): $(printf '%s\n' "$_votes" | awk 'NF { printf "%s%s %s", sep, $2, $1; sep = ", " }')" >> "$STATE/wifi.log"
 		echo "== Wi-Fi $_dev: ${_args:-no access point nearby announced a country (United States channels)}" >> "$STATE/wifi.log"
 		sysrc "wlans_$_dev=wlan$_n" "ifconfig_wlan$_n=WPA DHCP" > /dev/null
 		[ -z "$_args" ] || sysrc "create_args_wlan$_n=$_args" > /dev/null

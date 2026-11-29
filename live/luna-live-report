@@ -63,6 +63,26 @@ wifi_info() {
 	done
 }
 
+# Sound (PipeWire, started at login by start-pipewire), and the environment
+# D-Bus gives the programs it starts (KSplash, the portals): without
+# XDG_SESSION_TYPE=wayland or WAYLAND_DISPLAY there, Qt programs try X11.
+session_info() {
+	_u=$(id -u luna 2>/dev/null) || { echo "(no live user)"; return 0; }
+	echo "-- sound processes:"
+	pgrep -lU "$_u" -f 'pipewire|wireplumber' || echo "(none running)"
+	echo "-- sound devices:"
+	head -n 12 /dev/sndstat 2>&1
+	echo "-- start-pipewire's log:"
+	tail -n 40 "/var/run/xdg/luna/pipewire-session.log" 2>&1
+	echo "-- environment of programs D-Bus started (and plasmashell, to compare):"
+	for _p in xdg-desktop-portal xdg-desktop-portal-kde kded6 plasmashell; do
+		_pid=$(pgrep -U "$_u" -x "$_p" | head -n 1)
+		[ -n "$_pid" ] || { echo "$_p: not running"; continue; }
+		printf '%s: %s\n' "$_p" "$(procstat -e "$_pid" 2>/dev/null | tr ' ' '\n' |
+			grep -E '^(WAYLAND_DISPLAY|DISPLAY|XDG_SESSION_TYPE|QT_QPA_PLATFORM)=' | tr '\n' ' ')"
+	done
+}
+
 report() {
 	echo "$DISTRO_NAME live report - event: $EVENT - $(date)"
 	cat "/usr/local/share/$DISTRO_ID/live-build" 2>/dev/null
@@ -75,6 +95,7 @@ report() {
 	sec "Wi-Fi" wifi_info
 	sec_sh "devices" 'ls -l /dev/dri 2>&1; ls /dev/input 2>&1'
 	sec_sh "ConsoleKit2 sessions" 'timeout 10 ck-list-sessions 2>&1 | head -n 60'
+	sec "sound and session services" session_info
 	sec_sh "KDE Plasma (first 150 and last 300 lines)" \
 		"[ -f $STATE/plasma.log ] || { echo '(KDE Plasma was not started)'; exit 0; }
 		head -n 150 $STATE/plasma.log
