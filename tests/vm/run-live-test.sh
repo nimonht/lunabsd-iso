@@ -33,7 +33,8 @@
 # tree's tests reach the image: build.sh copies the whole composed tree.
 #
 # Needs qemu-system-x86_64, OVMF (for uefi), python3. Works without KVM
-# (slow: several minutes). Result: tests/vm/live-work/serial.log and
+# (slow: several minutes; the installer checks then take most of an hour:
+# INSTALLER_CHECKS=no leaves them out). Result: tests/vm/live-work/serial.log and
 # screen.png; exit status 0 when every check passed.
 set -eu
 ISO=$(realpath "${1:?usage: run-live-test.sh ISO [uefi|bios]}")
@@ -82,6 +83,7 @@ printf 'CHECKS-%s\\n' DONE"
 # long lines are fragile), then run. It prints lines the checks below read.
 INSTALLER_CHECKS=${INSTALLER_CHECKS:-}
 [ -n "$INSTALLER_CHECKS" ] || { [ -z "${PLASMA:-}${DRIVER:-}" ] && INSTALLER_CHECKS=yes || INSTALLER_CHECKS=no; }
+case "$INSTALLER_CHECKS" in yes|no) ;; *) echo "run-live-test: INSTALLER_CHECKS is yes or no (not '$INSTALLER_CHECKS')" >&2; exit 2 ;; esac
 : > "$W/lt.b64"
 if [ "$INSTALLER_CHECKS" = yes ]; then
 	cat > "$W/lt.sh" <<'LT'
@@ -103,7 +105,7 @@ i = m.indexOfMethod("f(QString)")
 t = m.method(i).typeName() if i >= 0 else "unknown"
 print("slotresult=%s PyQt6 %s Qt %s" % ({"QString": "ok", "void": "void"}.get(t, "unknown"), PYQT_VERSION_STR, qVersion()))
 PYEOF
-su -m luna -c "$QT $PY $T/meta.py" 2>&1 | tail -n 5
+timeout 120 su -m luna -c "$QT $PY $T/meta.py" 2>&1 | tail -n 5
 # Every page loads, with no QML warning (the installer exits with an error)
 timeout 900 su -m luna -c "$QT /usr/local/bin/luna-installer --screenshots $T/shots" > $T/shots.log 2>&1
 rc=$?
@@ -156,7 +158,7 @@ if plasma == "fallback":
     steps += [[r"login:", "", 5400], ["", "", 90], ["", "\r", 1]]
 steps += [[r"login:", "root\r", 5400],
           [r"#\s*$", checks + "\r", 300],
-          [r"CHECKS-DONE", "", 900]]
+          [r"CHECKS-DONE", "\r", 900]]
 chunks = open(ltb64).read().split()
 if chunks:
     steps += [[r"#\s*$", "rm -f /tmp/lt.b64\r", 60]]
@@ -205,8 +207,12 @@ if [ "$FW" != uefi ]; then
 	echo "screen: $W/screen.png (BIOS: look at it, nothing is checked)"
 	exit 0
 fi
-[ "$rc" -eq 0 ] || { echo "FAIL: the live system did not get to the checks (see $W/serial.log)"; exit 1; }
 log=$(tr -d '\r' < "$W/serial.log" | sed 's/\x1b\[[0-9;?]*[A-Za-z]//g')
+# The boot checks count once they printed CHECKS-DONE; a hang after it (the
+# installer checks) is reported by those checks below, not as a lost boot.
+if ! printf '%s\n' "$log" | grep -a -q '^CHECKS-DONE'; then
+	echo "FAIL: the live system did not get to the checks (see $W/serial.log)"; exit 1
+fi
 fail=0
 check() { if printf '%s\n' "$log" | grep -a -q -E "$2"; then echo "ok:   $1"; else echo "FAIL: $1"; fail=1; fi; }
 check "rerooted into the system copied into memory" '^lunalive[[:space:]]+/[[:space:]]+zfs'
@@ -264,6 +270,10 @@ else
 fi
 # The installer on FreeBSD's own PyQt6 and Qt (INSTALLER_CHECKS above).
 if [ "$INSTALLER_CHECKS" = yes ]; then
+	if [ "$rc" -ne 0 ]; then
+		echo "FAIL: the installer checks did not finish in time (the serial driver gave up: see $W/serial.log)"
+		fail=1
+	fi
 	sr=$(printf '%s\n' "$log" | sed -n 's/^slotresult=//p' | tail -1)
 	case "$sr" in
 	void*) echo "info: PyQt6 registers slot results as void here ($sr): a bug of FreeBSD's PyQt6 package, which the installer works around" ;;

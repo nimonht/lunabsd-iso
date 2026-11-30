@@ -30,7 +30,8 @@ set -eu
 ISO=$(realpath "${1:?usage: bootmenu-shot.sh ISO [WIDTHxHEIGHT]}")
 RES=${2:-1920x1080}
 case "$RES" in
-[0-9]*x[0-9]*) ;;
+*[!0-9x]*|*x*x*|x*|*x|"") echo "bootmenu-shot.sh: the size is WIDTHxHEIGHT, like 1920x1080" >&2; exit 1 ;;
+*x*) ;;
 *) echo "bootmenu-shot.sh: the size is WIDTHxHEIGHT, like 1920x1080" >&2; exit 1 ;;
 esac
 XRES=${RES%x*} YRES=${RES#*x}
@@ -42,6 +43,9 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 W="${WORK:-$HERE/live-work-bootmenu-$RES}"
 OVMF_CODE=${OVMF_CODE:-/usr/share/OVMF/OVMF_CODE_4M.fd}
 OVMF_VARS=${OVMF_VARS:-/usr/share/OVMF/OVMF_VARS_4M.fd}
+# (the script changes to its work directory before QEMU starts)
+for _f in "$OVMF_CODE" "$OVMF_VARS"; do [ -f "$_f" ] || { echo "FAIL: no firmware file $_f (set OVMF_CODE and OVMF_VARS)"; exit 1; }; done
+OVMF_CODE=$(realpath "$OVMF_CODE")
 ACCEL=tcg,thread=multi CPU=Westmere
 [ -w /dev/kvm ] && ACCEL=kvm CPU=max
 
@@ -78,6 +82,9 @@ for _ in range(100):
         break
     except OSError:
         time.sleep(0.2)
+else:
+    print("FAIL: QEMU did not start (no monitor after 20 s)")
+    sys.exit(1)
 time.sleep(0.5)
 s.recv(65536)
 start = time.time()
@@ -103,16 +110,29 @@ from PIL import Image
 path, w, h, work, asked = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4], sys.argv[5]
 im = Image.open(path).convert("RGB")
 # the pictures are drawn in parchment tones (#DCD8C0 paper, #BAB5A1 weak, the
-# anti-aliased edges in between); the text console only knows grey and white
-tones = sum(n for n, (r, g, b) in im.getcolors(im.width * im.height)
-            if abs(r - g) in range(3, 40) and abs(g - b) in range(8, 40) and r > 100)
-print("screen: %dx%d (asked for %s, QEMU runs %dx%d), %d pixels in the pictures' colours, %s/menu.png"
-      % (im.width, im.height, asked, w, h, tones, work))
+# anti-aliased edges in between); the text console only knows grey and white.
+# Each picture is counted where the menu puts it: the brand (the name) in the
+# band above the menu's frame, the logo right of the frame. Both must be there.
+def tones(box):
+    part = im.crop(box)
+    return sum(n for n, (r, g, b) in part.getcolors(part.width * part.height)
+               if abs(r - g) in range(3, 40) and abs(g - b) in range(8, 40) and r > 100)
+W, H = im.size
+brand = tones((0, 0, int(W * 0.6), int(H * 0.22)))
+logo = tones((int(W * 0.33), int(H * 0.25), int(W * 0.75), int(H * 0.9)))
+print("screen: %dx%d (asked for %s, QEMU runs %dx%d), pixels in the pictures' colours: %d (name), %d (logo), %s/menu.png"
+      % (W, H, asked, w, h, brand, logo, work))
 if im.size != (w, h):
     print("FAIL: OVMF did not take the size %dx%d" % (w, h))
     sys.exit(1)
-if tones < 500:
+if brand < 300 and logo < 300:
     print("FAIL: the loader drew text, not the pictures (see menu.png)")
+    sys.exit(1)
+if brand < 300:
+    print("FAIL: the name (lunabsd-brand.png) was not drawn, only the logo (see menu.png)")
+    sys.exit(1)
+if logo < 300:
+    print("FAIL: the logo (lunabsd-logo.png) was not drawn, only the name (see menu.png)")
     sys.exit(1)
 print("ok:   the boot menu pictures were drawn on a %dx%d screen" % (im.width, im.height))
 PY

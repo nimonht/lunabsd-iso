@@ -37,6 +37,7 @@ QEMU has no KMS graphics: the live KDE session runs only on real hardware.
 `run-live-test.sh` also runs the graphical installer on the image's own
 PyQt6 and Qt (`INSTALLER_CHECKS=no` leaves it out): `luna-installer
 --screenshots` off screen must load every page without a QML warning, the tree's
-`installer/tests/behaviour-test.py` (when it has one) must pass, and a
+`installer/tests/installer-test.py` and `installer/tests/behaviour-test.py` (when it
+has them) must pass, and a
 slot-result check reports with `info:` whether FreeBSD's PyQt6 package has the
 bug that makes value-returning slots give QML `undefined`.

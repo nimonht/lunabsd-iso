@@ -223,7 +223,9 @@ kernel), and with `MEDIA=usb` checks that a report of the start reached the
 stick. As the live user it also runs the installer on the image's own PyQt6
 and Qt, off screen (`INSTALLER_CHECKS=no` skips this): `luna-installer
 --screenshots` must load every page without a QML warning, the tree's
-`installer/tests/behaviour-test.py` must pass when the tree has one, and a
+`installer/tests/installer-test.py` (the logic, and that no slot gives QML a
+result) and `installer/tests/behaviour-test.py` (the window, clicked) must pass
+when the tree has them, and a
 `slotresult=` line says whether the PyQt6 package gives slots declared with
 `result=` a return type (FreeBSD's PyQt6 6.11.0 with Qt 6.11.2 or newer does
 not: QML gets `undefined`; this only goes into the report as `info:`). What it
