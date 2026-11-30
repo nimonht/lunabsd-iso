@@ -41,6 +41,9 @@ jobs:
           repository: nimonht/lunabsd-setup
           ref: ${{ inputs.setup_ref || 'main' }}
           path: lunabsd-setup
+          # the whole history: compose.sh numbers the tree (TREE_VERSION) by
+          # its commits, as lunabsd-pkg numbers the lunabsd-setup package
+          fetch-depth: 0
 
       - name: Make room on the runner
         run: |
