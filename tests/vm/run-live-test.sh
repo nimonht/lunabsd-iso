@@ -141,7 +141,12 @@ steps = []
 if fw == "uefi":
     # the boot menu is on the serial line too (OVMF); send the kernel there
     steps += [[r"Escape to loader prompt", "3", 900],
-              [r"OK", 'set console="comconsole,efi"\r', 300]]
+              [r"OK", 'set console="comconsole,efi"\r', 300],
+              # The loader sets the serial port up again: a command typed at
+              # once can be lost (once, "set luna.test_plasma=1" was, and the
+              # fallback test then saw no Plasma). A pause, then a fresh prompt
+              # (the OK already read is matched and dropped; Enter gives the next).
+              ["", "", 2], [r"OK", "\r", 10]]
     # (Not hw.broken_txfifo=1, FreeBSD's tunable for QEMU's UART: with it
     # every test lost its serial line right after the root prompt.)
     if plasma == "fallback":
