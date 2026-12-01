@@ -44,7 +44,11 @@ export QT_LOGGING_RULES="${QT_LOGGING_RULES:-kwin_core.debug=true;kwin_wayland_d
 # so a failed session is ended here and the installer takes over, as when
 # Plasma stops by itself.
 _failed=/tmp/.luna-plasma-failed.$$
-rm -f "$_failed"
+# (written once Plasma is up: whether it came up is decided by what the
+# watchdog saw, never by the clock, which can jump hours at the first time
+# sync: computers next to Windows keep local time in the firmware clock)
+_up=/tmp/.luna-plasma-up.$$
+rm -f "$_failed" "$_up"
 _seen=$(wc -l < "$LOG")    # (only this start's messages count)
 _me=$(id -u)
 (
@@ -54,6 +58,7 @@ _me=$(id -u)
 		tail -n +"$((_seen + 1))" "$LOG" | grep -q 'We are going to quit KWin now as it is broken' && break
 		if [ "$_t" -ge 15 ] && pgrep -U "$_me" -x plasmashell > /dev/null &&
 			pgrep -U "$_me" -f kwin_wayland > /dev/null; then
+			: > "$_up"
 			sleep 60
 			/usr/local/bin/doas timeout 90 /usr/local/libexec/luna-live-report plasma
 			exit 0
@@ -74,9 +79,10 @@ LUNA_PLASMA_SESSION=1 /usr/local/lib/libexec/plasma-dbus-run-session-if-needed \
 _rc=$?
 _ran=$(($(date +%s) - _start))
 kill "$_watchdog" 2>/dev/null
-echo "== $(date): Plasma ended (exit $_rc) after $_ran s" >> "$LOG"
-if [ "$_ran" -lt 60 ] || [ -f "$_failed" ]; then
-	rm -f "$_failed"
+echo "== $(date): Plasma ended (exit $_rc) after $_ran s by the clock, up: $([ -f "$_up" ] && echo yes || echo no)" >> "$LOG"
+if [ -f "$_failed" ] || [ ! -f "$_up" ]; then
+	rm -f "$_failed" "$_up"
 	echo "KDE Plasma could not start; the installer starts instead (details: $LOG)"
 	/usr/local/bin/doas /usr/sbin/service luna_live fallback
 fi
+rm -f "$_up"
