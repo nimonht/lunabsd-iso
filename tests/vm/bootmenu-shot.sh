@@ -20,9 +20,9 @@
 #
 # The guest has no serial port on purpose: with one in the firmware's console
 # (OVMF's usual setup) FreeBSD's loader keeps to its text console and never
-# draws a picture (stand/efi/libefi/efi_console.c), which no real laptop does.
+# draws a picture (stand/efi/libefi/efi_console.c), which real computers' firmware does not do.
 #
-# OVMF_CODE=... OVMF_VARS=... name the firmware (on an Linux-style host
+# OVMF_CODE=... OVMF_VARS=... name the firmware (for example
 # /usr/share/edk2/x64/OVMF_CODE.4m.fd and OVMF_VARS.4m.fd). MENU_WAIT=SECONDS
 # is how long space is pressed before the picture (default 25). Needs
 # qemu-system-x86_64, OVMF, python3 with Pillow; uses KVM when there is any.
