@@ -9,8 +9,8 @@
 #    system can be written to (settings, downloads, pkg install)
 # 3. the ramdisk's /etc/rc then switches to that pool (reboot -r)
 #
-# The same approach as another system's live media. Copying instead of reading
-# from the stick is required: reboot -r unmounts the media.
+# Copying instead of reading from the stick is required: reboot -r
+# unmounts the media.
 
 # shellcheck disable=SC2123  # only /rescue exists in the ramdisk
 PATH=/rescue
@@ -41,7 +41,7 @@ say "looking for the LunaBSD media"
 n=0
 while [ ! -e "/dev/iso9660/$LABEL" ]; do
 	n=$((n + 1))
-	[ "$n" -gt 60 ] && fail "the USB stick or DVD was not found. Write the ISO to the stick again (a USB image writer: DD image mode), or try another USB port."
+	[ "$n" -gt 60 ] && fail "the USB stick or DVD was not found. Write the ISO to the stick again (with a USB image writer in raw/DD mode), or try another USB port."
 	sleep 1
 done
 mount_cd9660 "/dev/iso9660/$LABEL" /cdrom || fail "the media could not be read"

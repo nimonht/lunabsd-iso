@@ -18,7 +18,7 @@
 #     from ConsoleKit2 (FreeBSD has no logind), which gives devices only to
 #     the session of the console on screen; a session SDDM starts has no
 #     console, and KWin stopped at once ("Could not determine the active
-#     graphical session", seen on a real laptop). If Plasma does not come
+#     graphical session", seen on real hardware). If Plasma does not come
 #     up, luna-plasma runs "service luna_live fallback": the installer
 #   - starts nothing graphical when the text-mode installer was picked
 #     (the boot menu's Troubleshooting submenu; /etc/rc.local runs it)
@@ -109,8 +109,8 @@ luna_live_driver_log() {
 # would otherwise prefer for them. Many of these cards take their channels
 # from the country they are in ("LAR"); iwm only uses the channels the
 # card's own memory marks valid, so it never scans channels 12-13 or the
-# 5 GHz radar (DFS) channels on them (a real laptop, an Intel Wi-Fi card, listed none of
-# its owner's networks). When iwlwifi has made no Wi-Fi device of such a
+# 5 GHz radar (DFS) channels on them (on real hardware, a card of this kind
+# listed none of the networks around it). When iwlwifi has made no Wi-Fi device of such a
 # card after 15 s, iwm gets it. Other cards are not waited for.
 # The device IDs iwm drives (sys/dev/iwm/if_iwm.c, iwm_devices): 3160,
 # 3165, 3168, 7260, 7265, 8260, 8265, 9260 and 9560.

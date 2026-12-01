@@ -1,9 +1,9 @@
 #!/bin/sh
 #
 # build.sh - build the LunaBSD live image: one ISO file that starts from
-# a USB stick (written with a USB image writer in DD mode, a USB image writer or dd) or a DVD,
-# on UEFI and legacy BIOS PCs, into a live KDE Plasma desktop with the
-# graphical installer.
+# a USB stick (written with a USB image writer in raw/DD mode, or with dd)
+# or a DVD, on UEFI and legacy BIOS PCs, into a live KDE Plasma desktop with
+# the graphical installer.
 #
 #   doas sh build.sh
 #
@@ -43,11 +43,12 @@
 #   EXTRA_CA=FILE     CA bundle for a TLS-intercepting proxy; used while
 #                     building only, never put on the ISO
 #   SECURE_BOOT=no    FreeBSD's loader alone, unsigned (needs Secure Boot
-#                     off). Default yes (docs/SECUREBOOT.md): Linux's
-#                     Microsoft-signed shim starts FreeBSD's loader, signed
-#                     with a key made for this build alone (its private half
-#                     is deleted right after signing); the first start with
-#                     Secure Boot on asks to enroll its certificate once
+#                     off). Default yes (docs/SECUREBOOT.md): a
+#                     Microsoft-signed shim (shim 16.1-7) starts FreeBSD's
+#                     loader, signed with a key made for this build alone
+#                     (its private half is deleted right after signing); the
+#                     first start with Secure Boot on asks to enroll its
+#                     certificate once
 #   SB_KEY=FILE SB_CERT=FILE   sign with this key instead (PEM), to keep one
 #                     key across releases; whoever holds it can sign programs
 #                     every computer that enrolled it will start
@@ -181,7 +182,7 @@ step_fetch() {
 		[ "$(sha256 -q "$_d/$_s.txz")" = "$_want" ] || die "$_s.txz does not match its checksum"
 	done
 	if [ "$SECURE_BOOT" = yes ]; then
-		log "Downloading the Microsoft-signed shim (Linux's)"
+		log "Downloading the Microsoft-signed shim (shim 16.1-7)"
 		sb_fetch_shim "$WORK/shim" || die "could not get the shim"
 	fi
 }

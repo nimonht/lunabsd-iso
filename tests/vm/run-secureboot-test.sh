@@ -13,18 +13,18 @@
 #
 #   sh tests/vm/run-secureboot-test.sh ISO mok
 #       Secure Boot on with Microsoft's keys (OVMF_VARS_4M.ms.fd), the ISO
-#       as built by default (SECURE_BOOT=yes). the signed shim starts; the loader's key is
+#       as built by default (SECURE_BOOT=yes). The Microsoft-signed shim starts; the loader's key is
 #       unknown, so MokManager comes up; the key file on the stick is
 #       enrolled; the live system starts with Secure Boot on and makes a MOK
 #       request for a new key (sb_mok_request, as the installer does); after a
 #       restart MokManager takes it with the code; the key must then be in
-#       shim's MOK list. (Runs Linux's Microsoft-signed shim in the VM.)
+#       shim's MOK list. (Runs the Microsoft-signed shim in the VM.)
 #
-# Needs qemu-system-x86_64, OVMF with Secure Boot (Linux's ovmf:
-# OVMF_CODE_4M.secboot.fd, OVMF_VARS_4M.fd, OVMF_VARS_4M.ms.fd), mtools,
-# python3 with PIL, bsdtar, and tesseract (MokManager draws on the screen
-# only: tests/vm/mokmanager.py reads it by OCR). Without KVM it is slow (minutes for each start of the live
-# system). Result in tests/vm/sb-work/: serial logs and screenshots; exit 0
+# Needs qemu-system-x86_64, OVMF with Secure Boot (the ovmf package of some
+# Linux systems has OVMF_CODE_4M.secboot.fd, OVMF_VARS_4M.fd and
+# OVMF_VARS_4M.ms.fd), mtools, python3 with PIL, bsdtar, and tesseract
+# (MokManager draws on the screen only: tests/vm/mokmanager.py reads it by
+# OCR). Without KVM it is slow (minutes for each start of the live system). Result in tests/vm/sb-work/: serial logs and screenshots; exit 0
 # when every check passed.
 set -eu
 ISO=$(realpath "${1:?usage: run-secureboot-test.sh ISO setup|mok}")
@@ -149,7 +149,7 @@ python3 "$HERE/mokmanager.py" "$W/ser.sock" "$W/serial-3.log" request 31415926 |
 	{ shot mok3-fail; vm_stop live; echo "FAIL: could not confirm the request (see $W/serial-3.log)"; exit 1; }
 echo "ok:   MokManager took the request with the code"
 # 4. The live system again: the stick's key and the new one are in shim's
-#    list (which also shows the certificate built into the signed shim).
+#    list (which also shows the certificate built into the shim).
 boot_and_run m4.json "$LIB; sb_var $SHIM-MokListRT > /tmp/mok; sb_py esl-certs /tmp/mok | sed 's/^/MOKCERT=/'" "shutdown -p now"
 drive serial-4.log m4.json || { shot end-fail; vm_stop live; echo "FAIL: the live system did not start after confirming (see $W/serial-4.log)"; exit 1; }
 sleep 30; vm_stop live
