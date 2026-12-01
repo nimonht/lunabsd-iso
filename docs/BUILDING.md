@@ -32,8 +32,8 @@ doas env STEPS="configure trim image ramdisk iso" sh build.sh   # after editing 
 ```
 
 The ISO starts with UEFI Secure Boot on ([SECUREBOOT.md](https://github.com/nimonht/lunabsd-setup/blob/main/docs/SECUREBOOT.md);
-`SECURE_BOOT=no` builds one with FreeBSD's loader alone): the fetch step downloads Linux's
-Microsoft-signed shim (checked by SHA-256), the iso step puts it on the EFI
+`SECURE_BOOT=no` builds one with FreeBSD's loader alone): the fetch step downloads a
+Microsoft-signed shim (shim 16.1-7, checked by SHA-256), the iso step puts it on the EFI
 image as `BOOTX64.EFI`, with FreeBSD's loader (with an `.sbat` section)
 signed as `grubx64.efi`, MokManager and `ENROLL_THIS_KEY_IN_MOKMANAGER.cer`.
 There is no key to create or guard: each build makes a key for itself,
@@ -117,7 +117,7 @@ attached as a CD it boots through El Torito, BIOS and UEFI.
 
 The system is copied into memory because `reboot -r` unmounts everything
 but its own copy of `init`, the media included: a system read from the
-stick would vanish at that moment. another system's live media work the same way.
+stick would vanish at that moment.
 The cost is memory: about the size of `system.zfs`, which is why the live
 system needs 4 GB. The gain: the live system is writable (settings,
 downloads, even `pkg install`), and the stick can be removed.
@@ -131,7 +131,7 @@ downloads, even `pkg install`), and the stick can be removed.
    ([`live/luna-plasma`](../live/luna-plasma)). Not through SDDM:
    KWin gets the graphics card from ConsoleKit2 (FreeBSD has no logind),
    which gives devices only to the session of the console on screen, and a
-   session SDDM starts has none, so Plasma stopped at once on a real laptop.
+   session SDDM starts has none, so Plasma stopped at once on real hardware.
    If Plasma does not come up within a minute, the installer session starts
    instead (`luna_live fallback`; Plasma's messages in
    `/var/run/luna-live/plasma.log`). Without a display, SDDM starts the
